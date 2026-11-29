@@ -34,9 +34,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/harbor"
-	"github.com/wutz/modeldock/pkg/puller"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/harbor"
+	"github.com/scclabs/modelhub/pkg/puller"
 )
 
 const casCacheVolumeName = "cas-cache"
@@ -48,10 +48,10 @@ type ModelCacheReconciler struct {
 	Config OperatorConfig
 }
 
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelcaches,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelcaches/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelcaches/finalizers,verbs=update
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelartifacts;modelrepositories,verbs=get;list;watch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelcaches,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelcaches/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelcaches/finalizers,verbs=update
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelartifacts;modelrepositories,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods;nodes;persistentvolumeclaims;secrets,verbs=get;list;watch
 
@@ -254,7 +254,7 @@ func (r *ModelCacheReconciler) buildMountSpec(
 ) (modeldockv1alpha1.CacheMountSpec, int32) {
 	hexDigest := strings.TrimPrefix(mart.Spec.OCIDigest, "sha256:")
 	if strategy == modeldockv1alpha1.CacheStrategyNodeLocalNVMe {
-		hostRoot := "/var/lib/modeldock/cas"
+		hostRoot := "/var/lib/modelhub/cas"
 		if mc.Spec.NodeLocalNVMe != nil && mc.Spec.NodeLocalNVMe.HostCacheRoot != "" {
 			hostRoot = strings.TrimRight(mc.Spec.NodeLocalNVMe.HostCacheRoot, "/")
 		}
@@ -292,7 +292,7 @@ func (r *ModelCacheReconciler) buildPullerJob(
 		"--repository=" + fullRepo,
 		"--reference=" + mart.Spec.OCIDigest,
 		"--strategy=" + string(strategy),
-		"--cache-root=/modeldock-cas",
+		"--cache-root=/modelhub-cas",
 		"--credentials-dir=/etc/modeldock/pull-secret",
 		fmt.Sprintf("--insecure-skip-tls=%t", instCfg.InsecureSkipTLS),
 		"--output-file=/dev/termination-log",
@@ -325,14 +325,14 @@ func (r *ModelCacheReconciler) buildPullerJob(
 		},
 		{
 			Name:      casCacheVolumeName,
-			MountPath: "/modeldock-cas",
+			MountPath: "/modelhub-cas",
 		},
 	}
 
 	var pvcName string
 	var nodeSelector map[string]string
 	if strategy == modeldockv1alpha1.CacheStrategyNodeLocalNVMe {
-		hostRoot := "/var/lib/modeldock/cas"
+		hostRoot := "/var/lib/modelhub/cas"
 		if mc.Spec.NodeLocalNVMe != nil {
 			if mc.Spec.NodeLocalNVMe.HostCacheRoot != "" {
 				hostRoot = mc.Spec.NodeLocalNVMe.HostCacheRoot

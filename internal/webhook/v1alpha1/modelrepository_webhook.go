@@ -24,7 +24,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 var modelrepositorylog = logf.Log.WithName("modelrepository-resource")
@@ -36,7 +36,7 @@ func SetupModelRepositoryWebhookWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
-// +kubebuilder:webhook:path=/validate-modeldock-wutz-dev-v1alpha1-modelrepository,mutating=false,failurePolicy=fail,sideEffects=None,groups=modeldock.wutz.dev,resources=modelrepositories,verbs=create;update,versions=v1alpha1,name=vmodelrepository-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-modelhub-scclabs-dev-v1alpha1-modelrepository,mutating=false,failurePolicy=fail,sideEffects=None,groups=modelhub.scclabs.dev,resources=modelrepositories,verbs=create;update,versions=v1alpha1,name=vmodelrepository-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // ModelRepositoryValidator validates ModelRepository creation and updates.
 // +kubebuilder:object:generate=false

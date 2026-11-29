@@ -27,7 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 func TestCatalogUIServer(t *testing.T) {
@@ -35,7 +35,7 @@ func TestCatalogUIServer(t *testing.T) {
 	_ = modeldockv1alpha1.AddToScheme(scheme)
 
 	art := &modeldockv1alpha1.ModelArtifact{
-		ObjectMeta: metav1.ObjectMeta{Name: "qwen3-32b", Namespace: "modeldock-public"},
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen3-32b", Namespace: "modelhub-public"},
 		Spec: modeldockv1alpha1.ModelArtifactSpec{
 			RepositoryRef: "qwen3",
 			VersionTag:    "v1.0.0",
@@ -53,7 +53,7 @@ func TestCatalogUIServer(t *testing.T) {
 	// Embedded HTML page
 	recHTML := httptest.NewRecorder()
 	h.ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "/", nil))
-	if recHTML.Code != http.StatusOK || !strings.Contains(recHTML.Body.String(), "ModelDock Registry") {
+	if recHTML.Code != http.StatusOK || !strings.Contains(recHTML.Body.String(), "ModelHub Registry") {
 		t.Fatalf("unexpected UI HTML response: %d", recHTML.Code)
 	}
 

@@ -24,7 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 // ValidateCrossNamespaceModelReference enforces Private / WorkspaceShared / Public access rules

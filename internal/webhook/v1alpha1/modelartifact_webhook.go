@@ -27,7 +27,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 var modelartifactlog = logf.Log.WithName("modelartifact-resource")
@@ -40,7 +40,7 @@ func SetupModelArtifactWebhookWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
-// +kubebuilder:webhook:path=/mutate-modeldock-wutz-dev-v1alpha1-modelartifact,mutating=true,failurePolicy=fail,sideEffects=None,groups=modeldock.wutz.dev,resources=modelartifacts,verbs=create;update,versions=v1alpha1,name=mmodelartifact-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/mutate-modelhub-scclabs-dev-v1alpha1-modelartifact,mutating=true,failurePolicy=fail,sideEffects=None,groups=modelhub.scclabs.dev,resources=modelartifacts,verbs=create;update,versions=v1alpha1,name=mmodelartifact-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // ModelArtifactDefaulter defaults Stage and ArtifactType on ModelArtifact.
 // +kubebuilder:object:generate=false
@@ -56,7 +56,7 @@ func (d *ModelArtifactDefaulter) Default(_ context.Context, obj *modeldockv1alph
 	return nil
 }
 
-// +kubebuilder:webhook:path=/validate-modeldock-wutz-dev-v1alpha1-modelartifact,mutating=false,failurePolicy=fail,sideEffects=None,groups=modeldock.wutz.dev,resources=modelartifacts,verbs=create;update;delete,versions=v1alpha1,name=vmodelartifact-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-modelhub-scclabs-dev-v1alpha1-modelartifact,mutating=false,failurePolicy=fail,sideEffects=None,groups=modelhub.scclabs.dev,resources=modelartifacts,verbs=create;update;delete,versions=v1alpha1,name=vmodelartifact-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // ModelArtifactValidator enforces immutability, LoRA base compatibility, cross-namespace visibility, and Production deletion protection.
 // +kubebuilder:object:generate=false

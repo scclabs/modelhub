@@ -30,11 +30,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/harbor"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/harbor"
 )
 
-// OperatorConfig holds shared runtime configuration for ModelDock controllers.
+// OperatorConfig holds shared runtime configuration for ModelHub controllers.
 type OperatorConfig struct {
 	SystemNamespace   string
 	ExporterImage     string
@@ -49,13 +49,13 @@ func (c OperatorConfig) withDefaults() OperatorConfig {
 		c.SystemNamespace = modeldockv1alpha1.DefaultSystemNamespace
 	}
 	if c.ExporterImage == "" {
-		c.ExporterImage = "ghcr.io/wutz/modeldock-exporter:latest"
+		c.ExporterImage = "ghcr.io/scclabs/modelhub-exporter:latest"
 	}
 	if c.PullerImage == "" {
-		c.PullerImage = "ghcr.io/wutz/modeldock-puller:latest"
+		c.PullerImage = "ghcr.io/scclabs/modelhub-puller:latest"
 	}
 	if c.DefaultCASPVC == "" {
-		c.DefaultCASPVC = "modeldock-cas-shared"
+		c.DefaultCASPVC = "modelhub-cas-shared"
 	}
 	return c
 }

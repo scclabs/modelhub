@@ -3,20 +3,20 @@
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
 cliVersion: 4.16.0
-domain: wutz.dev
+domain: scclabs.dev
 layout:
 - go.kubebuilder.io/v4
-projectName: modeldock
-repo: github.com/wutz/modeldock
+projectName: modelhub
+repo: github.com/scclabs/modelhub
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: wutz.dev
-  group: modeldock
+  domain: scclabs.dev
+  group: modelhub
   kind: ModelRepository
-  path: github.com/wutz/modeldock/api/v1alpha1
+  path: github.com/scclabs/modelhub/api/v1alpha1
   version: v1alpha1
   webhooks:
     validation: true
@@ -25,10 +25,10 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: wutz.dev
-  group: modeldock
+  domain: scclabs.dev
+  group: modelhub
   kind: ModelArtifact
-  path: github.com/wutz/modeldock/api/v1alpha1
+  path: github.com/scclabs/modelhub/api/v1alpha1
   version: v1alpha1
   webhooks:
     defaulting: true
@@ -38,10 +38,10 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: wutz.dev
-  group: modeldock
+  domain: scclabs.dev
+  group: modelhub
   kind: ModelExport
-  path: github.com/wutz/modeldock/api/v1alpha1
+  path: github.com/scclabs/modelhub/api/v1alpha1
   version: v1alpha1
   webhooks:
     defaulting: true
@@ -51,9 +51,9 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: wutz.dev
-  group: modeldock
+  domain: scclabs.dev
+  group: modelhub
   kind: ModelCache
-  path: github.com/wutz/modeldock/api/v1alpha1
+  path: github.com/scclabs/modelhub/api/v1alpha1
   version: v1alpha1
 version: "3"

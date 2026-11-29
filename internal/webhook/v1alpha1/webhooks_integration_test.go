@@ -26,13 +26,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
-var _ = Describe("ModelDock Admission Webhooks", func() {
+var _ = Describe("ModelHub Admission Webhooks", func() {
 	const digestA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const digestB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	const publicNS = "modeldock-public"
+	const publicNS = "modelhub-public"
 	const tenantANS = "tenant-a"
 	const tenantBNS = "tenant-b"
 	const loraRepo = "lora-a"
@@ -43,7 +43,7 @@ var _ = Describe("ModelDock Admission Webhooks", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		}
 
-		By("1. ModelRepository projectOverride restricted to modeldock-public")
+		By("1. ModelRepository projectOverride restricted to modelhub-public")
 		badRepo := &modeldockv1alpha1.ModelRepository{
 			ObjectMeta: metav1.ObjectMeta{Name: "bad-override", Namespace: tenantANS},
 			Spec: modeldockv1alpha1.ModelRepositorySpec{

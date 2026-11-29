@@ -1,8 +1,8 @@
-{{- define "modeldock.name" -}}
+{{- define "modelhub.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
-{{- define "modeldock.fullname" -}}
+{{- define "modelhub.fullname" -}}
 {{- if .Values.fullnameOverride }}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
 {{- else }}
@@ -15,14 +15,14 @@
 {{- end }}
 {{- end }}
 
-{{- define "modeldock.labels" -}}
-app.kubernetes.io/name: {{ include "modeldock.name" . }}
+{{- define "modelhub.labels" -}}
+app.kubernetes.io/name: {{ include "modelhub.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{- define "modeldock.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "modeldock.name" . }}
+{{- define "modelhub.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "modelhub.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}

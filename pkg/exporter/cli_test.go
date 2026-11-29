@@ -25,10 +25,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wutz/modeldock/pkg/exporter"
-	"github.com/wutz/modeldock/pkg/harbor"
-	"github.com/wutz/modeldock/pkg/harbor/harbortest"
-	"github.com/wutz/modeldock/pkg/puller"
+	"github.com/scclabs/modelhub/pkg/exporter"
+	"github.com/scclabs/modelhub/pkg/harbor"
+	"github.com/scclabs/modelhub/pkg/harbor/harbortest"
+	"github.com/scclabs/modelhub/pkg/puller"
 )
 
 func TestCLIBinariesEndToEnd(t *testing.T) {
@@ -53,15 +53,15 @@ func TestCLIBinariesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
-	exporterBin := filepath.Join(binDir, "modeldock-exporter")
-	pullerBin := filepath.Join(binDir, "modeldock-puller")
+	exporterBin := filepath.Join(binDir, "modelhub-exporter")
+	pullerBin := filepath.Join(binDir, "modelhub-puller")
 
-	buildExp := exec.CommandContext(ctx, "go", "build", "-o", exporterBin, "./cmd/modeldock-exporter/main.go")
+	buildExp := exec.CommandContext(ctx, "go", "build", "-o", exporterBin, "./cmd/modelhub-exporter/main.go")
 	buildExp.Dir = repoRoot
 	if out, err := buildExp.CombinedOutput(); err != nil {
 		t.Fatalf("build exporter: %v\n%s", err, out)
 	}
-	buildPull := exec.CommandContext(ctx, "go", "build", "-o", pullerBin, "./cmd/modeldock-puller/main.go")
+	buildPull := exec.CommandContext(ctx, "go", "build", "-o", pullerBin, "./cmd/modelhub-puller/main.go")
 	buildPull.Dir = repoRoot
 	if out, err := buildPull.CombinedOutput(); err != nil {
 		t.Fatalf("build puller: %v\n%s", err, out)

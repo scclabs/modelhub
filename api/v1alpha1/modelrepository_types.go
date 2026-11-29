@@ -38,7 +38,7 @@ type HarborRepositoryConfig struct {
 	// +optional
 	InstanceRef string `json:"instanceRef,omitempty"`
 
-	// ProjectOverride overrides the Harbor project name. Only permitted in modeldock-public.
+	// ProjectOverride overrides the Harbor project name. Only permitted in modelhub-public.
 	// +optional
 	ProjectOverride string `json:"projectOverride,omitempty"`
 

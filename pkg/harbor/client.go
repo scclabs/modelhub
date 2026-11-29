@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-// Client defines the Harbor v2.10+ management operations used by ModelDock controllers.
+// Client defines the Harbor v2.10+ management operations used by ModelHub controllers.
 type Client interface {
 	Ping(ctx context.Context) error
 	EnsureProject(ctx context.Context, name string, public bool, storageLimitBytes *int64) (*Project, error)
@@ -209,8 +209,8 @@ func (c *HTTPClient) EnsureProjectRobots(
 		return nil, nil, err
 	}
 
-	pullName := fmt.Sprintf("modeldock-%s-pull", sanitizeRobotSuffix(repoBaseName))
-	pushName := fmt.Sprintf("modeldock-%s-push", sanitizeRobotSuffix(repoBaseName))
+	pullName := fmt.Sprintf("modelhub-%s-pull", sanitizeRobotSuffix(repoBaseName))
+	pushName := fmt.Sprintf("modelhub-%s-push", sanitizeRobotSuffix(repoBaseName))
 
 	findRobot := func(shortName string) *Robot {
 		suffix := "$" + shortName
@@ -243,7 +243,7 @@ func (c *HTTPClient) EnsureProjectRobots(
 		}
 		req := RobotRequest{
 			Name:        shortName,
-			Description: "Managed by ModelDock operator (least-privilege project robot)",
+			Description: "Managed by ModelHub operator (least-privilege project robot)",
 			Level:       "project",
 			Duration:    90, // days
 			Permissions: []RobotPermission{

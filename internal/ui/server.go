@@ -28,13 +28,13 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 //go:embed static/index.html
 var staticFS embed.FS
 
-// Server serves the lightweight read-only ModelDock catalog UI and JSON API.
+// Server serves the lightweight read-only ModelHub catalog UI and JSON API.
 // When RestConfig is set and a caller supplies a Kubernetes Bearer token, API requests
 // impersonate/execute using that token so cluster RBAC permissions are enforced.
 type Server struct {

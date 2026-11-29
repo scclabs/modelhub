@@ -1,4 +1,4 @@
-# modeldock - AI Agent Guide
+# modelhub - AI Agent Guide
 
 ## Project Structure
 

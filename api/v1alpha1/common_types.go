@@ -24,44 +24,44 @@ import (
 
 const (
 	// PublicNamespace is the platform namespace hosting public base models.
-	PublicNamespace = "modeldock-public"
+	PublicNamespace = "modelhub-public"
 	// PublicHarborProject is the Harbor project name mapped to PublicNamespace.
 	PublicHarborProject = "models-public"
-	// DefaultSystemNamespace is the namespace where ModelDock control plane runs.
-	DefaultSystemNamespace = "modeldock-system"
+	// DefaultSystemNamespace is the namespace where ModelHub control plane runs.
+	DefaultSystemNamespace = "modelhub-system"
 
 	// LabelWorkspaceName identifies the Workspace v2 name on a Kubernetes Namespace or CR.
-	LabelWorkspaceName = "workspace.wutz.dev/name"
+	LabelWorkspaceName = "workspace.scclabs.dev/name"
 	// LabelWorkspaceProject is the legacy tenant project label on a Kubernetes Namespace or CR.
-	LabelWorkspaceProject = "workspace.wutz.dev/project"
+	LabelWorkspaceProject = "workspace.scclabs.dev/project"
 	// LabelRepository indexes ModelArtifact by its parent ModelRepository name.
-	LabelRepository = "modeldock.wutz.dev/repository"
+	LabelRepository = "modelhub.scclabs.dev/repository"
 	// LabelArtifactType indexes ModelArtifact by artifact type.
-	LabelArtifactType = "modeldock.wutz.dev/artifact-type"
+	LabelArtifactType = "modelhub.scclabs.dev/artifact-type"
 	// LabelStage indexes ModelArtifact by its lifecycle stage.
-	LabelStage = "modeldock.wutz.dev/stage"
+	LabelStage = "modelhub.scclabs.dev/stage"
 	// LabelExportJob links an exporter Job to a ModelExport resource.
-	LabelExportJob = "modeldock.wutz.dev/export"
+	LabelExportJob = "modelhub.scclabs.dev/export"
 	// LabelCacheJob links a puller Job to a ModelCache resource.
-	LabelCacheJob = "modeldock.wutz.dev/cache"
+	LabelCacheJob = "modelhub.scclabs.dev/cache"
 	// LabelConsumerCache is placed on consumer Pods using a ModelCache.
-	LabelConsumerCache = "modeldock.wutz.dev/cache-ref"
+	LabelConsumerCache = "modelhub.scclabs.dev/cache-ref"
 	// LabelConsumerArtifact is placed on consumer Pods using a ModelArtifact.
-	LabelConsumerArtifact = "modeldock.wutz.dev/artifact-ref"
+	LabelConsumerArtifact = "modelhub.scclabs.dev/artifact-ref"
 
 	// AnnotationAction triggers one-shot operational actions on resources ("warmup", "rotate-credentials").
-	AnnotationAction = "modeldock.wutz.dev/action"
+	AnnotationAction = "modelhub.scclabs.dev/action"
 	// ActionWarmup triggers immediate ModelCache creation/warmup for a ModelArtifact.
 	ActionWarmup = "warmup"
 	// ActionRotateCredentials triggers immediate Harbor Robot credential rotation on a ModelRepository.
 	ActionRotateCredentials = "rotate-credentials"
 
-	// FinalizerModelDock is the standard finalizer used for external Harbor / cache cleanup.
-	FinalizerModelDock = "modeldock.wutz.dev/finalizer"
+	// FinalizerModelHub is the standard finalizer used for external Harbor / cache cleanup.
+	FinalizerModelHub = "modelhub.scclabs.dev/finalizer"
 )
 
-// WorkspaceTenantFromLabels returns the canonical workspace tenant label (`workspace.wutz.dev/name`)
-// with fallback to the legacy `workspace.wutz.dev/project` label.
+// WorkspaceTenantFromLabels returns the canonical workspace tenant label (`workspace.scclabs.dev/name`)
+// with fallback to the legacy `workspace.scclabs.dev/project` label.
 func WorkspaceTenantFromLabels(labels map[string]string) string {
 	if len(labels) == 0 {
 		return ""

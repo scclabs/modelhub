@@ -1,10 +1,10 @@
 apiVersion: v2
-name: modeldock
+name: modelhub
 description: Kubernetes Model Registry & OCI ModelPack Delivery Operator powered by Harbor
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
-home: https://github.com/wutz/modeldock
+home: https://github.com/scclabs/modelhub
 keywords:
   - kubernetes
   - operator

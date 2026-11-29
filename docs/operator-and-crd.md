@@ -1,8 +1,8 @@
 # Operator 与 CRD 规范
 
-API Group：`modeldock.wutz.dev/v1alpha1`（遵循 `*.wutz.dev` 家族统一约定，采用 Kubebuilder v4 脚手架标准设计）。
+API Group：`modelhub.scclabs.dev/v1alpha1`（遵循 `*.scclabs.dev` 家族统一约定，采用 Kubebuilder v4 脚手架标准设计）。
 
-ModelDock 围绕模型资产的“建仓、导出、版本契约、缓存预热”四个正交环节，定义四个 Namespaced CRD：
+ModelHub 围绕模型资产的“建仓、导出、版本契约、缓存预热”四个正交环节，定义四个 Namespaced CRD：
 
 1. **`ModelRepository`**（简称 `mrepo`）：模型家族仓库声明，对账 Harbor Project 仓库、访问可见性、保留策略与最小权限 Robot 凭证。
 2. **`ModelArtifact`**（简称 `mart`）：不可变模型版本契约（锚定单个 Harbor OCI Manifest Digest），承载推理规格 `ServingProfile`、LoRA 基座绑定、训练血缘与晋级状态机。
@@ -16,13 +16,13 @@ ModelDock 围绕模型资产的“建仓、导出、版本契约、缓存预热�
 ### 1.1 示例清单与字段结构
 
 ```yaml
-apiVersion: modeldock.wutz.dev/v1alpha1
+apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ModelRepository
 metadata:
   name: finance-qwen3-lora
   namespace: forge-acme
   labels:
-    workspace.wutz.dev/name: acme
+    workspace.scclabs.dev/name: acme
 spec:
   displayName: "金融投研助手 Qwen3-32B LoRA 模型库"
   description: "基于平台公共 Qwen3-32B 基座经 SFT 与 GRPO 强化学习微调产出的适配器仓库"
@@ -35,7 +35,7 @@ spec:
   # Harbor 映射配置（留空则使用平台全局 Harbor 实例，Project 自动推导为 models-<project>）
   harbor:
     instanceRef: default-harbor          # 引用平台级 Harbor 连接配置
-    projectOverride: ""                  # 仅平台管理员在 modeldock-public 下可指定 models-public
+    projectOverride: ""                  # 仅平台管理员在 modelhub-public 下可指定 models-public
     repositoryName: finance-qwen3-lora   # 完整 OCI 引用为: harbor.example.com/models-acme/finance-qwen3-lora
 
   # 自动预热与生命周期回收策略
@@ -62,20 +62,20 @@ status:
 
 ## 2. `ModelArtifact` CRD 定义
 
-`ModelArtifact` 是连接 `ModelDock` 与 `InferPilot` / `TrainPilot` 的核心契约对象。一经锁定 `spec.ociDigest`，其指向的模型权重与分片列表即完全不可变；仅允许流转 `spec.stage`（阶段晋级）与补充评测记录。
+`ModelArtifact` 是连接 `ModelHub` 与 `InferPilot` / `TrainPilot` 的核心契约对象。一经锁定 `spec.ociDigest`，其指向的模型权重与分片列表即完全不可变；仅允许流转 `spec.stage`（阶段晋级）与补充评测记录。
 
 ### 2.1 示例清单（含 LoRA 与全量模型字段）
 
 ```yaml
-apiVersion: modeldock.wutz.dev/v1alpha1
+apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ModelArtifact
 metadata:
   name: finance-qwen3-lora-r32-step1200
   namespace: forge-acme
   labels:
-    modeldock.wutz.dev/repository: finance-qwen3-lora
-    modeldock.wutz.dev/artifact-type: LoRAAdapter
-    modeldock.wutz.dev/stage: Production
+    modelhub.scclabs.dev/repository: finance-qwen3-lora
+    modelhub.scclabs.dev/artifact-type: LoRAAdapter
+    modelhub.scclabs.dev/stage: Production
 spec:
   repositoryRef: finance-qwen3-lora
   versionTag: v1.2.0                     # 语义化版本标签（映射到 Harbor Tag）
@@ -87,7 +87,7 @@ spec:
 
   # 当 artifactType=LoRAAdapter 或 DraftModel 时必填，用于 InferPilot 准入期强校验
   baseModelRef:
-    namespace: modeldock-public
+    namespace: modelhub-public
     name: qwen3-32b-instruct-bf16
     ociDigest: "sha256:4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
 
@@ -96,7 +96,7 @@ spec:
     alpha: 64
     targetModules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
-  # 推理运行时契约（由 modeldock-exporter 解析模型配置自动填充，支持人工微调覆盖）
+  # 推理运行时契约（由 modelhub-exporter 解析模型配置自动填充，支持人工微调覆盖）
   servingProfile:
     architecture: Qwen3ForCausalLM
     parameterSize: "32B"                 # 基座或自身参数规模
@@ -172,7 +172,7 @@ status:
 `ModelExport` 负责将文件系统目录（训练 PVC 或开发机快照）或外部仓库模型转化为标准的 Harbor OCI ModelPack 制品并自动注册 `ModelArtifact`。
 
 ```yaml
-apiVersion: modeldock.wutz.dev/v1alpha1
+apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ModelExport
 metadata:
   name: export-grpo-finance-step1200
@@ -184,7 +184,7 @@ spec:
   artifactType: LoRAAdapter
 
   baseModelRef:
-    namespace: modeldock-public
+    namespace: modelhub-public
     name: qwen3-32b-instruct-bf16
 
   # 数据源（三选一：pvcSource / externalHubSource / devBoxSource）
@@ -227,14 +227,14 @@ status:
 `ModelCache` 将 Harbor 中的 OCI 模型提前拉取解包到推理集群的缓存介质，解决几十至上百 GB 大模型扩容冷启动慢的核心痛点。
 
 ```yaml
-apiVersion: modeldock.wutz.dev/v1alpha1
+apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ModelCache
 metadata:
   name: mcache-qwen3-32b-bf16
-  namespace: modeldock-public
+  namespace: modelhub-public
 spec:
   artifactRef:
-    namespace: modeldock-public
+    namespace: modelhub-public
     name: qwen3-32b-instruct-bf16
 
   # 缓存策略：SharedFilesystem (推荐，共享 RWX CAS 卷一次解包全集群秒挂) | NodeLocalNVMe (DaemonSet 预拉取至指定 GPU 节点组)
@@ -246,7 +246,7 @@ spec:
   nodeLocalNVMe:
     nodeSelector:
       scclabs.dev/gpu: H800-80G          # 仅当 strategy=NodeLocalNVMe 时生效，定向预热至目标推理机型节点
-    hostCacheRoot: /var/lib/modeldock/cas
+    hostCacheRoot: /var/lib/modelhub/cas
 
   enableP2P: true                        # 通过 Dragonfly P2P Proxy 加速拉取 Harbor OCI Blob
   ttlHoursAfterUnused: 168               # 无任何活跃 InferenceService 引用满 7 天后允许 LRU 回收缓存空间
@@ -255,7 +255,7 @@ status:
   resolvedDigest: "sha256:4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
   mountSpec:
     mode: ReadOnlyManyPVC
-    claimName: modeldock-cas-public-ro
+    claimName: modelhub-cas-public-ro
     subPath: "sha256/4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
   cachedNodesCount: 0                    # NodeLocalNVMe 模式下已预热就绪的 GPU 节点数
   warmupDurationSeconds: 26
@@ -268,7 +268,7 @@ status:
 
 | 目标资源 | 注解 / 校验项 | 行为说明 |
 | --- | --- | --- |
-| `ModelArtifact` | `modeldock.wutz.dev/action=warmup` | 立即触发创建关联的 `ModelCache` 进行缓存预热 |
-| `ModelRepository` | `modeldock.wutz.dev/action=rotate-credentials` | 轮换 Harbor Robot Account Token 并滚动更新 Namespace 内的 Pull/Push Secret |
+| `ModelArtifact` | `modelhub.scclabs.dev/action=warmup` | 立即触发创建关联的 `ModelCache` 进行缓存预热 |
+| `ModelRepository` | `modelhub.scclabs.dev/action=rotate-credentials` | 轮换 Harbor Robot Account Token 并滚动更新 Namespace 内的 Pull/Push Secret |
 | `ModelArtifact` | 跨租户 `baseModelRef` 准入校验 | Webhook 校验目标 `baseModelRef` 所在 `ModelRepository` 的 `visibility` 是否对当前 Namespace 开放 |
 | `ModelExport` | 训练器冗余文件过滤 | 默认拒绝将 `optimizer.pt`、`zero_pp_rank_*` 等百 GB 级训练优化器状态打入推理制品（除非显式声明 `includeTrainingStates: true`） |

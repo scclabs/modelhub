@@ -40,12 +40,12 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/internal/controller"
-	"github.com/wutz/modeldock/internal/harborwebhook"
-	"github.com/wutz/modeldock/internal/ui"
-	webhookv1alpha1 "github.com/wutz/modeldock/internal/webhook/v1alpha1"
-	"github.com/wutz/modeldock/pkg/harbor"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/internal/controller"
+	"github.com/scclabs/modelhub/internal/harborwebhook"
+	"github.com/scclabs/modelhub/internal/ui"
+	webhookv1alpha1 "github.com/scclabs/modelhub/internal/webhook/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/harbor"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -99,20 +99,20 @@ func main() {
 	flag.BoolVar(&enableHTTP2, "enable-http2", false, "If set, HTTP/2 will be enabled for metrics and webhook servers.")
 	flag.StringVar(&systemNamespace, "system-namespace", modeldockv1alpha1.DefaultSystemNamespace,
 		"Namespace holding Harbor instance secrets.")
-	flag.StringVar(&exporterImage, "exporter-image", "ghcr.io/wutz/modeldock-exporter:latest",
-		"Container image for modeldock-exporter Jobs.")
-	flag.StringVar(&pullerImage, "puller-image", "ghcr.io/wutz/modeldock-puller:latest",
-		"Container image for modeldock-puller Jobs.")
-	flag.StringVar(&defaultCASPVC, "default-cas-pvc", "modeldock-cas-shared",
+	flag.StringVar(&exporterImage, "exporter-image", "ghcr.io/scclabs/modelhub-exporter:latest",
+		"Container image for modelhub-exporter Jobs.")
+	flag.StringVar(&pullerImage, "puller-image", "ghcr.io/scclabs/modelhub-puller:latest",
+		"Container image for modelhub-puller Jobs.")
+	flag.StringVar(&defaultCASPVC, "default-cas-pvc", "modelhub-cas-shared",
 		"Default RWX PVC for SharedFilesystem ModelCache.")
 	flag.StringVar(&dragonflyProxyURL, "dragonfly-proxy-url", "",
 		"Optional Dragonfly P2P HTTP proxy URL for ModelCache pulls.")
 	flag.StringVar(&harborWebhookAddr, "harbor-webhook-bind-address", ":8090",
 		"Bind address for Harbor event webhook receiver (0 to disable).")
-	flag.StringVar(&harborWebhookSecret, "harbor-webhook-secret", os.Getenv("MODELDOCK_HARBOR_WEBHOOK_SECRET"),
+	flag.StringVar(&harborWebhookSecret, "harbor-webhook-secret", os.Getenv("MODELHUB_HARBOR_WEBHOOK_SECRET"),
 		"Optional shared Bearer secret for Harbor webhooks.")
 	flag.StringVar(&uiAddr, "ui-bind-address", ":8091",
-		"Bind address for read-only embedded ModelDock Catalog UI (0 to disable).")
+		"Bind address for read-only embedded ModelHub Catalog UI (0 to disable).")
 	flag.BoolVar(&uiRequireBearerToken, "ui-require-bearer-token", false,
 		"Require caller K8s Bearer token for /api/v1/catalog.")
 
@@ -162,7 +162,7 @@ func main() {
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "84a690c1.wutz.dev",
+		LeaderElectionID:       "modelhub.scclabs.dev",
 	})
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")

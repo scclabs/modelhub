@@ -4,33 +4,34 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
-  name: modelexports.modeldock.wutz.dev
+  name: modelartifacts.modelhub.scclabs.dev
 spec:
-  group: modeldock.wutz.dev
+  group: modelhub.scclabs.dev
   names:
-    kind: ModelExport
-    listKind: ModelExportList
-    plural: modelexports
+    kind: ModelArtifact
+    listKind: ModelArtifactList
+    plural: modelartifacts
     shortNames:
-    - mexp
-    singular: modelexport
+    - mart
+    singular: modelartifact
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .status.phase
-      name: Phase
+    - jsonPath: .spec.stage
+      name: Stage
       type: string
     - jsonPath: .spec.artifactType
       name: Type
       type: string
-    - jsonPath: .spec.targetRepository
-      name: Repository
+    - jsonPath: .status.phase
+      name: Phase
       type: string
-    - jsonPath: .status.bytesTransferred
-      name: Bytes
+    - jsonPath: .status.totalSizeBytes
+      name: Size
       type: integer
-    - jsonPath: .status.artifactName
-      name: Artifact
+    - jsonPath: .spec.ociDigest
+      name: Digest
+      priority: 1
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -38,7 +39,7 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ModelExport is the Schema for the modelexports API.
+        description: ModelArtifact is the Schema for the modelartifacts API.
         properties:
           apiVersion:
             description: |-
@@ -58,15 +59,11 @@ spec:
           metadata:
             type: object
           spec:
-            description: ModelExportSpec defines the desired state of ModelExport.
+            description: ModelArtifactSpec defines the desired state of ModelArtifact.
             properties:
-              allowUnsafeFormats:
-                description: AllowUnsafeFormats permits exporting pickle-based files
-                  (.bin/.pt/.pth).
-                type: boolean
               artifactType:
                 default: FullWeight
-                description: ArtifactType classifies the exported artifact.
+                description: ArtifactType classifies this model artifact.
                 enum:
                 - FullWeight
                 - LoRAAdapter
@@ -91,37 +88,9 @@ spec:
                 required:
                 - name
                 type: object
-              chunkSizeBytes:
-                description: ChunkSizeBytes splits any single weight file exceeding
-                  this size into virtual chunked OCI layers (0 disables splitting).
-                format: int64
-                type: integer
-              concurrency:
-                default: 4
-                description: Concurrency controls bounded worker concurrency for shard
-                  hashing and upload.
-                format: int32
-                maximum: 32
-                minimum: 1
-                type: integer
-              includeTrainingStates:
-                description: IncludeTrainingStates disables default filtering of optimizer/rng
-                  checkpoint files.
-                type: boolean
-              initialStage:
-                default: Staging
-                description: InitialStage defines the initial lifecycle stage for
-                  the generated ModelArtifact.
-                enum:
-                - Staging
-                - Verified
-                - Production
-                - Deprecated
-                - Archived
-                type: string
               lineage:
-                description: Lineage injects training or external provenance into
-                  the resulting ModelArtifact.
+                description: Lineage tracks training provenance, parent artifacts,
+                  and evaluation records.
                 properties:
                   evaluations:
                     description: Evaluations stores benchmark evaluation scores used
@@ -194,141 +163,135 @@ spec:
                         type: string
                     type: object
                 type: object
-              source:
-                description: Source defines where weights are streamed from.
+              loraSpec:
+                description: LoRASpec contains adapter parameters extracted from adapter_config.json.
                 properties:
-                  devBoxSource:
-                    description: DevBoxSource exports model snapshots from an interactive
-                      DevPilot workspace PVC.
-                    properties:
-                      claimName:
-                        description: ClaimName is the DevBox workspace PVC name.
-                        minLength: 1
-                        type: string
-                      excludePatterns:
-                        description: ExcludePatterns excludes matching files.
-                        items:
-                          type: string
-                        type: array
-                      podName:
-                        description: PodName optionally records the DevBox pod name
-                          for provenance.
-                        type: string
-                      subPath:
-                        description: SubPath specifies the model directory inside
-                          the DevBox PVC.
-                        type: string
-                    required:
-                    - claimName
-                    type: object
-                  externalHubSource:
-                    description: ExternalHubSource streams model weights from HuggingFace
-                      or ModelScope into Harbor.
-                    properties:
-                      authSecretRef:
-                        description: AuthSecretRef optionally references a Secret
-                          containing a "token" key for gated repos.
-                        type: string
-                      endpointMirror:
-                        description: EndpointMirror optionally specifies a mirror
-                          base URL (e.g. https://hf-mirror.com).
-                        type: string
-                      excludePatterns:
-                        description: ExcludePatterns excludes matching files from
-                          relay.
-                        items:
-                          type: string
-                        type: array
-                      includePatterns:
-                        description: IncludePatterns optionally restricts downloaded
-                          files by glob patterns.
-                        items:
-                          type: string
-                        type: array
-                      provider:
-                        description: Provider specifies HuggingFace or ModelScope.
-                        enum:
-                        - HuggingFace
-                        - ModelScope
-                        type: string
-                      repoID:
-                        description: RepoID is the upstream model repository ID (e.g.
-                          "Qwen/Qwen3-32B").
-                        minLength: 1
-                        type: string
-                      revision:
-                        description: Revision locks a branch, tag, or commit SHA (defaults
-                          to "main" or "master").
-                        type: string
-                    required:
-                    - provider
-                    - repoID
-                    type: object
-                  pvcSource:
-                    description: PVCSource exports model weights directly from a Kubernetes
-                      PersistentVolumeClaim.
-                    properties:
-                      claimName:
-                        description: ClaimName is the PVC name in the same namespace.
-                        minLength: 1
-                        type: string
-                      excludePatterns:
-                        description: ExcludePatterns excludes matching files (in addition
-                          to default training state filters).
-                        items:
-                          type: string
-                        type: array
-                      includePatterns:
-                        description: IncludePatterns optionally restricts exported
-                          files by glob patterns.
-                        items:
-                          type: string
-                        type: array
-                      subPath:
-                        description: SubPath specifies the subdirectory inside the
-                          PVC containing the checkpoint/model.
-                        type: string
-                    required:
-                    - claimName
-                    type: object
+                  alpha:
+                    description: Alpha is the LoRA scaling factor.
+                    format: int32
+                    type: integer
+                  rank:
+                    description: Rank is the LoRA decomposition rank r.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  targetModules:
+                    description: TargetModules lists module suffixes adapted by LoRA.
+                    items:
+                      type: string
+                    type: array
+                required:
+                - rank
                 type: object
-              targetRepository:
-                description: TargetRepository names the target ModelRepository in
+              ociDigest:
+                description: OCIDigest locks the immutable sha256 manifest digest
+                  (e.g. sha256:...).
+                pattern: ^sha256:[a-f0-9]{64}$
+                type: string
+              repositoryRef:
+                description: RepositoryRef references the parent ModelRepository in
                   the same namespace.
                 minLength: 1
                 type: string
-              ttlSecondsAfterFinished:
-                default: 86400
-                description: TTLSecondsAfterFinished configures automatic Job/export
-                  cleanup TTL.
-                format: int32
-                type: integer
+              servingProfile:
+                description: ServingProfile defines runtime inference specifications.
+                properties:
+                  architecture:
+                    description: Architecture is the model architecture class (e.g.
+                      Qwen3ForCausalLM).
+                    type: string
+                  hasChatTemplate:
+                    description: HasChatTemplate indicates whether tokenizer_config.json
+                      or chat_template.jinja is present.
+                    type: boolean
+                  maxPositionEmbeddings:
+                    description: MaxPositionEmbeddings records maximum context window
+                      length from config.json.
+                    format: int32
+                    type: integer
+                  minVRAMGiB:
+                    description: MinVRAMGiB estimates minimum GPU memory required
+                      to load the weights.
+                    format: int32
+                    type: integer
+                  parameterSize:
+                    description: ParameterSize is a human-readable parameter count
+                      (e.g. "32B", "671B").
+                    type: string
+                  precision:
+                    description: Precision denotes numerical dtype or quantization
+                      format.
+                    enum:
+                    - FP32
+                    - BF16
+                    - FP16
+                    - FP8
+                    - INT8
+                    - INT4-AWQ
+                    - INT4-GPTQ
+                    - Unknown
+                    type: string
+                  recommendedEngine:
+                    description: RecommendedEngine names the preferred inference engine
+                      (vllm | sglang | triton).
+                    enum:
+                    - vllm
+                    - sglang
+                    - triton
+                    type: string
+                  recommendedExtraArgs:
+                    description: RecommendedExtraArgs holds extra CLI flags passed
+                      to the inference engine.
+                    items:
+                      type: string
+                    type: array
+                  recommendedTensorParallel:
+                    description: RecommendedTensorParallel specifies recommended tensor
+                      parallel degree.
+                    format: int32
+                    type: integer
+                  requiresTrustRemoteCode:
+                    description: RequiresTrustRemoteCode indicates whether custom
+                      Python modeling code is needed.
+                    type: boolean
+                  serializationFormat:
+                    description: SerializationFormat denotes weight serialization
+                      format.
+                    enum:
+                    - safetensors
+                    - gguf
+                    - pytorch-bin
+                    - unknown
+                    type: string
+                type: object
+              stage:
+                default: Staging
+                description: Stage controls the lifecycle promotion state machine.
+                enum:
+                - Staging
+                - Verified
+                - Production
+                - Deprecated
+                - Archived
+                type: string
               versionTag:
-                description: VersionTag assigns the semantic version tag in Harbor
-                  and the resulting ModelArtifact.
+                description: VersionTag is the semantic or release tag mapped in Harbor.
                 minLength: 1
                 type: string
             required:
-            - source
-            - targetRepository
+            - ociDigest
+            - repositoryRef
             - versionTag
             type: object
           status:
-            description: ModelExportStatus defines the observed state of ModelExport.
+            description: ModelArtifactStatus defines the observed state of ModelArtifact.
             properties:
-              artifactName:
-                description: ArtifactName records the name of the created ModelArtifact.
-                type: string
-              bytesTransferred:
-                description: BytesTransferred records total uploaded bytes.
-                format: int64
-                type: integer
-              completionTime:
-                description: CompletionTime records when export finished.
-                format: date-time
+              activeCacheRef:
+                description: ActiveCacheRef points to an active ready ModelCache in
+                  the same namespace.
                 type: string
               conditions:
-                description: Conditions represent the current state of the ModelExport
+                description: Conditions represent the current state of the ModelArtifact
                   resource.
                 items:
                   description: Condition contains details for one aspect of the current
@@ -388,28 +351,35 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              exportedDigest:
-                description: ExportedDigest records the resulting OCI manifest digest.
-                type: string
-              jobName:
-                description: JobName records the backing Kubernetes Job name.
-                type: string
-              message:
-                description: Message provides human-readable progress or failure details.
+              ociReference:
+                description: OCIReference is the canonical digest-pinned OCI reference.
                 type: string
               phase:
-                description: Phase tracks export pipeline execution state.
+                description: Phase summarizes artifact verification status.
                 enum:
-                - Pending
-                - Validating
-                - Pushing
-                - Succeeded
-                - Failed
+                - Syncing
+                - Ready
+                - Invalid
+                - Archived
                 type: string
-              startTime:
-                description: StartTime records when export execution began.
+              promotedToProductionAt:
+                description: PromotedToProductionAt records when the artifact first
+                  entered Production stage.
                 format: date-time
                 type: string
+              shardCount:
+                description: ShardCount is the number of weight shards in the artifact.
+                format: int32
+                type: integer
+              totalSizeBytes:
+                description: TotalSizeBytes is the total byte size of all OCI layers
+                  in the manifest.
+                format: int64
+                type: integer
+              unsafeSerialization:
+                description: UnsafeSerialization is true if the artifact contains
+                  pickle-based formats (.bin/.pt).
+                type: boolean
             type: object
         required:
         - spec

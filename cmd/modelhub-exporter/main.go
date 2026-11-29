@@ -27,9 +27,9 @@ import (
 	"strings"
 	"syscall"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/exporter"
-	"github.com/wutz/modeldock/pkg/oci"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/exporter"
+	"github.com/scclabs/modelhub/pkg/oci"
 )
 
 func main() {
@@ -66,8 +66,8 @@ func main() {
 	flag.StringVar(&versionTag, "version-tag", "latest", "OCI version tag")
 	flag.StringVar(&artifactType, "artifact-type", "FullWeight", "FullWeight | LoRAAdapter | DraftModel")
 	flag.StringVar(&credentialsDir, "credentials-dir", "", "Directory containing username and password files")
-	flag.StringVar(&username, "username", os.Getenv("MODELDOCK_USERNAME"), "Harbor robot username")
-	flag.StringVar(&password, "password", os.Getenv("MODELDOCK_PASSWORD"), "Harbor robot password/token")
+	flag.StringVar(&username, "username", os.Getenv("MODELHUB_USERNAME"), "Harbor robot username")
+	flag.StringVar(&password, "password", os.Getenv("MODELHUB_PASSWORD"), "Harbor robot password/token")
 	flag.BoolVar(&insecureSkipTLS, "insecure-skip-tls", false, "Skip TLS verification")
 	flag.StringVar(&sourceDir, "source-dir", "/mnt/source", "Local source directory (mode=dir)")
 	flag.StringVar(&hubProvider, "hub-provider", "HuggingFace", "HuggingFace | ModelScope")
@@ -196,7 +196,7 @@ func splitCSV(s string) []string {
 }
 
 func fatal(outputFile string, err error) {
-	msg := fmt.Sprintf("modeldock-exporter error: %v", err)
+	msg := fmt.Sprintf("modelhub-exporter error: %v", err)
 	if outputFile != "" {
 		_ = os.WriteFile(outputFile, []byte(msg), 0o644)
 	}

@@ -27,9 +27,9 @@ import (
 	"strings"
 	"syscall"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/oci"
-	"github.com/wutz/modeldock/pkg/puller"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/oci"
+	"github.com/scclabs/modelhub/pkg/puller"
 )
 
 func main() {
@@ -53,10 +53,10 @@ func main() {
 	flag.StringVar(&reference, "reference", "", "OCI manifest digest or tag")
 	flag.StringVar(&strategy, "strategy", string(modeldockv1alpha1.CacheStrategySharedFilesystem),
 		"SharedFilesystem | NodeLocalNVMe")
-	flag.StringVar(&cacheRoot, "cache-root", "/modeldock-cas", "CAS cache root directory")
+	flag.StringVar(&cacheRoot, "cache-root", "/modelhub-cas", "CAS cache root directory")
 	flag.StringVar(&credentialsDir, "credentials-dir", "", "Directory containing username and password files")
-	flag.StringVar(&username, "username", os.Getenv("MODELDOCK_USERNAME"), "Harbor pull robot username")
-	flag.StringVar(&password, "password", os.Getenv("MODELDOCK_PASSWORD"), "Harbor pull robot password")
+	flag.StringVar(&username, "username", os.Getenv("MODELHUB_USERNAME"), "Harbor pull robot username")
+	flag.StringVar(&password, "password", os.Getenv("MODELHUB_PASSWORD"), "Harbor pull robot password")
 	flag.StringVar(&proxyURL, "proxy-url", os.Getenv("HTTP_PROXY"), "Optional Dragonfly P2P HTTP proxy URL")
 	flag.BoolVar(&insecureSkipTLS, "insecure-skip-tls", false, "Skip TLS verification")
 	flag.IntVar(&concurrency, "concurrency", 4, "Concurrent layer pull workers")
@@ -111,7 +111,7 @@ func main() {
 }
 
 func fatal(outputFile string, err error) {
-	msg := fmt.Sprintf("modeldock-puller error: %v", err)
+	msg := fmt.Sprintf("modelhub-puller error: %v", err)
 	if outputFile != "" {
 		_ = os.WriteFile(outputFile, []byte(msg), 0o644)
 	}

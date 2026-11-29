@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
-  name: modelrepositories.modeldock.wutz.dev
+  name: modelrepositories.modelhub.scclabs.dev
 spec:
-  group: modeldock.wutz.dev
+  group: modelhub.scclabs.dev
   names:
     kind: ModelRepository
     listKind: ModelRepositoryList
@@ -100,7 +100,7 @@ spec:
                     type: string
                   projectOverride:
                     description: ProjectOverride overrides the Harbor project name.
-                      Only permitted in modeldock-public.
+                      Only permitted in modelhub-public.
                     type: string
                   repositoryName:
                     description: RepositoryName overrides the Harbor repository name

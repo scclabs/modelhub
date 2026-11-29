@@ -37,9 +37,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/sync/errgroup"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/modelmeta"
-	"github.com/wutz/modeldock/pkg/oci"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/modelmeta"
+	"github.com/scclabs/modelhub/pkg/oci"
 )
 
 // CommonOptions configures an export run into Harbor OCI ModelPack format.
@@ -64,7 +64,7 @@ type DirExportOptions struct {
 	SourceDir string
 }
 
-// ExportResult is serialized as JSON to termination-log / output-file by modeldock-exporter.
+// ExportResult is serialized as JSON to termination-log / output-file by modelhub-exporter.
 type ExportResult struct {
 	Digest              string                            `json:"digest"`
 	TotalSizeBytes      int64                             `json:"totalSizeBytes"`

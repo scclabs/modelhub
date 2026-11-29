@@ -36,9 +36,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/harbor"
-	"github.com/wutz/modeldock/pkg/harbor/harbortest"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/harbor"
+	"github.com/scclabs/modelhub/pkg/harbor/harbortest"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -83,7 +83,7 @@ var _ = BeforeSuite(func() {
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 
-	// Seed modeldock-system namespace and default-harbor Secret.
+	// Seed modelhub-system namespace and default-harbor Secret.
 	Expect(k8sClient.Create(ctx, &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{Name: modeldockv1alpha1.DefaultSystemNamespace},
 	})).To(Succeed())
@@ -110,9 +110,9 @@ var _ = BeforeSuite(func() {
 
 	opCfg := OperatorConfig{
 		SystemNamespace: modeldockv1alpha1.DefaultSystemNamespace,
-		ExporterImage:   "ghcr.io/wutz/modeldock-exporter:test",
-		PullerImage:     "ghcr.io/wutz/modeldock-puller:test",
-		DefaultCASPVC:   "modeldock-cas-shared",
+		ExporterImage:   "ghcr.io/scclabs/modelhub-exporter:test",
+		PullerImage:     "ghcr.io/scclabs/modelhub-puller:test",
+		DefaultCASPVC:   "modelhub-cas-shared",
 		HarborResolver: &harbor.Resolver{
 			Client:          mgr.GetAPIReader(),
 			SystemNamespace: modeldockv1alpha1.DefaultSystemNamespace,

@@ -10,12 +10,12 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /mutate-modeldock-wutz-dev-v1alpha1-modelartifact
+      path: /mutate-modelhub-scclabs-dev-v1alpha1-modelartifact
   failurePolicy: Fail
   name: mmodelartifact-v1alpha1.kb.io
   rules:
   - apiGroups:
-    - modeldock.wutz.dev
+    - modelhub.scclabs.dev
     apiVersions:
     - v1alpha1
     operations:
@@ -30,12 +30,12 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /mutate-modeldock-wutz-dev-v1alpha1-modelexport
+      path: /mutate-modelhub-scclabs-dev-v1alpha1-modelexport
   failurePolicy: Fail
   name: mmodelexport-v1alpha1.kb.io
   rules:
   - apiGroups:
-    - modeldock.wutz.dev
+    - modelhub.scclabs.dev
     apiVersions:
     - v1alpha1
     operations:
@@ -56,12 +56,12 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-modeldock-wutz-dev-v1alpha1-modelartifact
+      path: /validate-modelhub-scclabs-dev-v1alpha1-modelartifact
   failurePolicy: Fail
   name: vmodelartifact-v1alpha1.kb.io
   rules:
   - apiGroups:
-    - modeldock.wutz.dev
+    - modelhub.scclabs.dev
     apiVersions:
     - v1alpha1
     operations:
@@ -77,12 +77,12 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-modeldock-wutz-dev-v1alpha1-modelexport
+      path: /validate-modelhub-scclabs-dev-v1alpha1-modelexport
   failurePolicy: Fail
   name: vmodelexport-v1alpha1.kb.io
   rules:
   - apiGroups:
-    - modeldock.wutz.dev
+    - modelhub.scclabs.dev
     apiVersions:
     - v1alpha1
     operations:
@@ -97,12 +97,12 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-modeldock-wutz-dev-v1alpha1-modelrepository
+      path: /validate-modelhub-scclabs-dev-v1alpha1-modelrepository
   failurePolicy: Fail
   name: vmodelrepository-v1alpha1.kb.io
   rules:
   - apiGroups:
-    - modeldock.wutz.dev
+    - modelhub.scclabs.dev
     apiVersions:
     - v1alpha1
     operations:

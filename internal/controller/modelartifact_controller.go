@@ -32,9 +32,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/harbor"
-	"github.com/wutz/modeldock/pkg/oci"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/harbor"
+	"github.com/scclabs/modelhub/pkg/oci"
 )
 
 // ModelArtifactReconciler reconciles a ModelArtifact object.
@@ -44,11 +44,11 @@ type ModelArtifactReconciler struct {
 	Config OperatorConfig
 }
 
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelartifacts,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelartifacts/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelartifacts/finalizers,verbs=update
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelrepositories,verbs=get;list;watch
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelcaches,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelartifacts,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelartifacts/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelartifacts/finalizers,verbs=update
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelrepositories,verbs=get;list;watch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelcaches,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
 // Reconcile verifies OCI Manifest/ModelPackConfig against Harbor, syncs stage tags, checks LoRA base compatibility, and triggers ModelCache warmup.
