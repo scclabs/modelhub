@@ -285,7 +285,16 @@ func (c *HTTPClient) EnsureProjectRobots(
 }
 
 func (c *HTTPClient) listProjectRobots(ctx context.Context, projectName string) ([]Robot, error) {
-	q := fmt.Sprintf("/api/v2.0/robots?q=%s&page_size=100", url.QueryEscape("Level=project"))
+	proj, err := c.getProjectByName(ctx, projectName)
+	if err != nil {
+		return nil, err
+	}
+	if proj == nil || proj.ProjectID <= 0 {
+		return nil, fmt.Errorf("harbor project %q not found when listing robots", projectName)
+	}
+	// Harbor v2.10+ requires ProjectID alongside Level=project when querying project robots.
+	qVal := fmt.Sprintf("Level=project,ProjectID=%d", proj.ProjectID)
+	q := fmt.Sprintf("/api/v2.0/robots?q=%s&page_size=100", url.QueryEscape(qVal))
 	resp, err := c.doJSON(ctx, http.MethodGet, q, nil)
 	if err != nil {
 		return nil, err
