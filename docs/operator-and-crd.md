@@ -22,7 +22,7 @@ metadata:
   name: finance-qwen3-lora
   namespace: forge-acme
   labels:
-    workspace.wutz.dev/project: acme
+    workspace.wutz.dev/name: acme
 spec:
   displayName: "金融投研助手 Qwen3-32B LoRA 模型库"
   description: "基于平台公共 Qwen3-32B 基座经 SFT 与 GRPO 强化学习微调产出的适配器仓库"

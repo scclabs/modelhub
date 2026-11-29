@@ -105,7 +105,7 @@ BF16 / FP16 / FP8 浮点权重张量的信息熵极高，`gzip` 或 `zstd` 压�
 - **快路径（严禁经过 ModelDock）**：GRPO / PPO 在线采样（Rollout）过程中每一步（秒级）的 Actor → Rollout Engine 权重刷新，完全走 `TrainPilot` 与 `InferPilot` 之间的 RDMA / NCCL / NIXL 内存同步通道（见 `InferPilot` 的 `RolloutChannel` 设计），绝不写入 Harbor 或创建 `ModelArtifact`。
 
 ### D8：多租户 Namespace 映射与三级可见性控制
-- 每个租户工作空间 Namespace（带 `workspace.wutz.dev/project: <tenant>` 标签）中的 `ModelRepository` 自动映射到 Harbor 中的 `models-<tenant>` 私有项目，Robot Account 凭证仅下发至该 Namespace。
+- 每个租户工作空间 Namespace（带 `workspace.wutz.dev/name: <tenant>` 标签，向下兼容旧 `workspace.wutz.dev/project`，缺省回退至 Namespace 名）中的 `ModelRepository` 自动映射到 Harbor 中的 `models-<tenant>` 私有项目，Robot Account 凭证仅下发至该 Namespace。
 - 平台管理员维护 `modeldock-public` Namespace（对应 Harbor `models-public` 项目），存放 `Qwen3`、`DeepSeek`、`Llama` 等公共基座。
 - 支持三级可见性：`Private`（仅本 Namespace 可引用）、`WorkspaceShared`（显式白名单授权其他租户 Namespace 引用）、`Public`（全集群任意租户可读，支持直接作为租户 LoRA 的基座或一键拉起专属推理池）。
 

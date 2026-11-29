@@ -67,11 +67,11 @@ func ResolveHarborProjectAndRepo(ctx context.Context, c client.Reader, mrepo *mo
 		if mrepo.Namespace == modeldockv1alpha1.PublicNamespace {
 			projectName = modeldockv1alpha1.PublicHarborProject
 		} else {
-			tenant := mrepo.Labels[modeldockv1alpha1.LabelWorkspaceProject]
+			tenant := modeldockv1alpha1.WorkspaceTenantFromLabels(mrepo.Labels)
 			if tenant == "" && c != nil {
 				var ns corev1.Namespace
 				if err := c.Get(ctx, types.NamespacedName{Name: mrepo.Namespace}, &ns); err == nil {
-					tenant = ns.Labels[modeldockv1alpha1.LabelWorkspaceProject]
+					tenant = modeldockv1alpha1.WorkspaceTenantFromLabels(ns.Labels)
 				}
 			}
 			if tenant == "" {

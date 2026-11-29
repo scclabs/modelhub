@@ -16,7 +16,11 @@ limitations under the License.
 
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 const (
 	// PublicNamespace is the platform namespace hosting public base models.
@@ -26,7 +30,9 @@ const (
 	// DefaultSystemNamespace is the namespace where ModelDock control plane runs.
 	DefaultSystemNamespace = "modeldock-system"
 
-	// LabelWorkspaceProject identifies the tenant project name on a Kubernetes Namespace or CR.
+	// LabelWorkspaceName identifies the Workspace v2 name on a Kubernetes Namespace or CR.
+	LabelWorkspaceName = "workspace.wutz.dev/name"
+	// LabelWorkspaceProject is the legacy tenant project label on a Kubernetes Namespace or CR.
 	LabelWorkspaceProject = "workspace.wutz.dev/project"
 	// LabelRepository indexes ModelArtifact by its parent ModelRepository name.
 	LabelRepository = "modeldock.wutz.dev/repository"
@@ -53,6 +59,18 @@ const (
 	// FinalizerModelDock is the standard finalizer used for external Harbor / cache cleanup.
 	FinalizerModelDock = "modeldock.wutz.dev/finalizer"
 )
+
+// WorkspaceTenantFromLabels returns the canonical workspace tenant label (`workspace.wutz.dev/name`)
+// with fallback to the legacy `workspace.wutz.dev/project` label.
+func WorkspaceTenantFromLabels(labels map[string]string) string {
+	if len(labels) == 0 {
+		return ""
+	}
+	if name := strings.TrimSpace(labels[LabelWorkspaceName]); name != "" {
+		return name
+	}
+	return strings.TrimSpace(labels[LabelWorkspaceProject])
+}
 
 // ModelCategory enumerates supported model domains.
 // +kubebuilder:validation:Enum=LLM;VLM;Embedding;Reranker;Audio;Custom

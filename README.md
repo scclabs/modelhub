@@ -50,7 +50,7 @@ TrainPilot (TrainTask) / DevPilot (DevBox) / 外部源 (HF / ModelScope)
 
 | 能力维度 | 设计机制 | 关联生态契约 |
 | --- | --- | --- |
-| Harbor 项目与凭证编排 | `ModelRepository` 自动对账 Harbor Project、配额、保留策略与最小权限 Robot Account Secret | Harbor v2.10+ REST API、`workspace.wutz.dev/project` |
+| Harbor 项目与凭证编排 | `ModelRepository` 自动对账 Harbor Project、配额、保留策略与最小权限 Robot Account Secret | Harbor v2.10+ REST API、`workspace.wutz.dev/name`（兼容旧 `workspace.wutz.dev/project`） |
 | 标准 OCI 模型封装 | 遵循 CNCF ModelPack 规范：权重分片独立成层、配置层显式提取架构/精度/显存估算/ChatTemplate | OCI v1.1 Artifact、ORAS、`go-containerregistry` |
 | 全量模型与 LoRA 双形态 | 区分 `FullWeight`、`LoRAAdapter`（强校验 `baseModelRef` 与 `loraRank`）及 `DraftModel` | 对接 `InferPilot` 独占推理池与共享基座动态 Multi-LoRA |
 | 训推血缘与生命周期门禁 | 记录 `TrainPilot` `TASK_ID`/`RUN_ID`/Step 与评测分数，提供 `Staging` → `Verified` → `Production` 晋级状态机 | `trainpilot.wutz.dev/v1alpha1` (`TrainTask`) |
