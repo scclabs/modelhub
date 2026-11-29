@@ -213,9 +213,11 @@ func (c *HTTPClient) EnsureProjectRobots(
 	pushName := fmt.Sprintf("modelhub-%s-push", sanitizeRobotSuffix(repoBaseName))
 
 	findRobot := func(shortName string) *Robot {
-		suffix := "$" + shortName
+		projSuffix := "+" + shortName
+		sysSuffix := "$" + shortName
 		for i := range existing {
-			if existing[i].Name == shortName || strings.HasSuffix(existing[i].Name, suffix) {
+			name := existing[i].Name
+			if name == shortName || strings.HasSuffix(name, projSuffix) || strings.HasSuffix(name, sysSuffix) {
 				return &existing[i]
 			}
 		}

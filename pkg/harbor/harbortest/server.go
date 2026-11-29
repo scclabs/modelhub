@@ -465,9 +465,21 @@ func (s *Server) handleRobotsAPI(w http.ResponseWriter, r *http.Request, p strin
 			projName = req.Permissions[0].Namespace
 		}
 		s.mu.Lock()
+		fullName := fmt.Sprintf("robot$%s+%s", projName, req.Name)
+		for _, cur := range s.robots {
+			if cur.Name == fullName {
+				s.mu.Unlock()
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"errors": []map[string]string{{
+						"code":    "CONFLICT",
+						"message": fmt.Sprintf("robot account %s already exists", fullName),
+					}},
+				})
+				return
+			}
+		}
 		s.nextID++
 		rid := s.nextID
-		fullName := fmt.Sprintf("robot$%s+%s", projName, req.Name)
 		secret := fmt.Sprintf("tok-%d-%d", rid, time.Now().UnixNano())
 		entry := &robotEntry{
 			ProjectName: projName,
