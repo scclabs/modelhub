@@ -20,12 +20,12 @@ spec:
         runAsNonRoot: true
       containers:
         - name: manager
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --system-namespace={{ .Release.Namespace }}
-            - --exporter-image={{ .Values.exporter.image }}
-            - --puller-image={{ .Values.puller.image }}
+            - --exporter-image={{ .Values.exporter.image | default (printf "ghcr.io/scclabs/modelhub-exporter:%s" .Chart.AppVersion) }}
+            - --puller-image={{ .Values.puller.image | default (printf "ghcr.io/scclabs/modelhub-puller:%s" .Chart.AppVersion) }}
             - --default-cas-pvc={{ .Values.casStorage.pvcName }}
             - --health-probe-bind-address=:8081
             {{- if .Values.leaderElection.enabled }}

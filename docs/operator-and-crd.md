@@ -7,7 +7,7 @@ ModelHub 围绕模型资产的“建仓、导出、版本契约、缓存预热�
 1. **`ModelRepository`**（简称 `mrepo`）：模型家族仓库声明，对账 Harbor Project 仓库、访问可见性、保留策略与最小权限 Robot 凭证。
 2. **`ModelArtifact`**（简称 `mart`）：不可变模型版本契约（锚定单个 Harbor OCI Manifest Digest），承载推理规格 `ServingProfile`、LoRA 基座绑定、训练血缘与晋级状态机。
 3. **`ModelExport`**（简称 `mexp`）：一次性不可变导出任务，将训练 PVC 目录、开发机目录或外部源流式封装为 OCI ModelPack 并推送至 Harbor，完成后自动产出 `ModelArtifact`。
-4. **`ModelCache`**（简称 `mcache`）：模型预热与本地/共享卷交付控制器，将指定 `ModelArtifact` 按 Digest 解包预热至共享存储或 GPU 节点 NVMe 池，向上游评测或下游 `InferPilot` 暴露零等待挂载路径。
+4. **`ModelCache`**（简称 `mcache`）：模型预热与本地/共享卷交付控制器，将指定 `ModelArtifact` 按 Digest 解包预热至共享存储或 GPU 节点 NVMe 池，向上游评测或下游 `InferSvc` 暴露零等待挂载路径。
 
 ---
 
@@ -62,7 +62,7 @@ status:
 
 ## 2. `ModelArtifact` CRD 定义
 
-`ModelArtifact` 是连接 `ModelHub` 与 `InferPilot` / `TrainPilot` 的核心契约对象。一经锁定 `spec.ociDigest`，其指向的模型权重与分片列表即完全不可变；仅允许流转 `spec.stage`（阶段晋级）与补充评测记录。
+`ModelArtifact` 是连接 `ModelHub` 与 `InferSvc` / `TrainJob` 的核心契约对象。一经锁定 `spec.ociDigest`，其指向的模型权重与分片列表即完全不可变；仅允许流转 `spec.stage`（阶段晋级）与补充评测记录。
 
 ### 2.1 示例清单（含 LoRA 与全量模型字段）
 
@@ -85,7 +85,7 @@ spec:
   # 制品形态：FullWeight | LoRAAdapter | DraftModel
   artifactType: LoRAAdapter
 
-  # 当 artifactType=LoRAAdapter 或 DraftModel 时必填，用于 InferPilot 准入期强校验
+  # 当 artifactType=LoRAAdapter 或 DraftModel 时必填，用于 InferSvc 准入期强校验
   baseModelRef:
     namespace: modelhub-public
     name: qwen3-32b-instruct-bf16
@@ -197,7 +197,7 @@ spec:
         - "rng_state_*.pth"
         - "wandb/**"
 
-  # 训练血缘注入（可由 TrainPilot 钩子或训练末尾脚本自动填写）
+  # 训练血缘注入（可由 TrainJob 钩子或训练末尾脚本自动填写）
   lineage:
     sourceType: TrainTask
     trainTaskRef:
@@ -259,7 +259,7 @@ status:
     subPath: "sha256/4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
   cachedNodesCount: 0                    # NodeLocalNVMe 模式下已预热就绪的 GPU 节点数
   warmupDurationSeconds: 26
-  activeConsumers: 3                     # 当前正在挂载此缓存的 InferPilot 工作负载数
+  activeConsumers: 3                     # 当前正在挂载此缓存的 InferSvc 工作负载数
 ```
 
 ---
