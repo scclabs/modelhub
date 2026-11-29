@@ -29,9 +29,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/internal/controller"
-	"github.com/wutz/modeldock/pkg/harbor"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/internal/controller"
+	"github.com/scclabs/modelhub/pkg/harbor"
 )
 
 // Handler processes Harbor v2 PUSH_ARTIFACT / REPLICATION webhooks and registers ModelArtifact CRs.

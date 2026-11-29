@@ -1,4 +1,4 @@
-# Build modeldock-puller binary
+# Build modelhub-puller binary
 ARG BASE_IMAGE=golang:1.26
 FROM ${BASE_IMAGE} AS builder
 ARG TARGETOS
@@ -11,13 +11,13 @@ RUN go mod download
 
 COPY api/ api/
 COPY pkg/ pkg/
-COPY cmd/modeldock-puller/ cmd/modeldock-puller/
+COPY cmd/modelhub-puller/ cmd/modelhub-puller/
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o modeldock-puller ./cmd/modeldock-puller/main.go
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o modelhub-puller ./cmd/modelhub-puller/main.go
 
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /
-COPY --from=builder /workspace/modeldock-puller .
+COPY --from=builder /workspace/modelhub-puller .
 USER 65532:65532
 
-ENTRYPOINT ["/modeldock-puller"]
+ENTRYPOINT ["/modelhub-puller"]

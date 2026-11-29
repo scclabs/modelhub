@@ -24,8 +24,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/modelmeta"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/modelmeta"
 )
 
 // BuildValidSafetensors creates a minimal valid .safetensors binary blob with tensor metadata.

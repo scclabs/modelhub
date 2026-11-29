@@ -32,8 +32,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/harbor"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/harbor"
 )
 
 const defaultRotationPeriod = 30 * 24 * time.Hour
@@ -45,10 +45,10 @@ type ModelRepositoryReconciler struct {
 	Config OperatorConfig
 }
 
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelrepositories,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelrepositories/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelrepositories/finalizers,verbs=update
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelartifacts,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelrepositories,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelrepositories/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelrepositories/finalizers,verbs=update
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelartifacts,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups="",resources=secrets;namespaces,verbs=get;list;watch;create;update;patch
 
 // Reconcile synchronizes Harbor project, quotas, least-privilege pull/push Robot Secrets, and retention policies.
@@ -62,8 +62,8 @@ func (r *ModelRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	if !mrepo.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&mrepo, modeldockv1alpha1.FinalizerModelDock) {
-			controllerutil.RemoveFinalizer(&mrepo, modeldockv1alpha1.FinalizerModelDock)
+		if controllerutil.ContainsFinalizer(&mrepo, modeldockv1alpha1.FinalizerModelHub) {
+			controllerutil.RemoveFinalizer(&mrepo, modeldockv1alpha1.FinalizerModelHub)
 			if err := r.Update(ctx, &mrepo); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -71,8 +71,8 @@ func (r *ModelRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, nil
 	}
 
-	if !controllerutil.ContainsFinalizer(&mrepo, modeldockv1alpha1.FinalizerModelDock) {
-		controllerutil.AddFinalizer(&mrepo, modeldockv1alpha1.FinalizerModelDock)
+	if !controllerutil.ContainsFinalizer(&mrepo, modeldockv1alpha1.FinalizerModelHub) {
+		controllerutil.AddFinalizer(&mrepo, modeldockv1alpha1.FinalizerModelHub)
 		if err := r.Update(ctx, &mrepo); err != nil {
 			return ctrl.Result{}, err
 		}

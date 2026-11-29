@@ -39,7 +39,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - modeldock.wutz.dev
+  - modelhub.scclabs.dev
   resources:
   - modelartifacts
   - modelcaches
@@ -54,7 +54,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - modeldock.wutz.dev
+  - modelhub.scclabs.dev
   resources:
   - modelartifacts/finalizers
   - modelcaches/finalizers
@@ -63,7 +63,7 @@ rules:
   verbs:
   - update
 - apiGroups:
-  - modeldock.wutz.dev
+  - modelhub.scclabs.dev
   resources:
   - modelartifacts/status
   - modelcaches/status

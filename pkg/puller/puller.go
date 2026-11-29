@@ -37,11 +37,11 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/sync/errgroup"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/oci"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/oci"
 )
 
-const ReadyMarkerFile = ".modeldock-ready"
+const ReadyMarkerFile = ".modelhub-ready"
 
 // PullOptions configures OCI ModelPack retrieval into CAS cache directories.
 type PullOptions struct {

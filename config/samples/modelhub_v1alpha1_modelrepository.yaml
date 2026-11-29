@@ -1,8 +1,8 @@
-apiVersion: modeldock.wutz.dev/v1alpha1
+apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ModelRepository
 metadata:
   labels:
-    app.kubernetes.io/name: modeldock
+    app.kubernetes.io/name: modelhub
     app.kubernetes.io/managed-by: kustomize
   name: modelrepository-sample
 spec:

@@ -34,9 +34,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/exporter"
-	"github.com/wutz/modeldock/pkg/harbor"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/exporter"
+	"github.com/scclabs/modelhub/pkg/harbor"
 )
 
 // ModelExportReconciler reconciles a ModelExport object by scheduling unprivileged streaming exporter Jobs.
@@ -46,11 +46,11 @@ type ModelExportReconciler struct {
 	Config OperatorConfig
 }
 
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelexports,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelexports/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelexports/finalizers,verbs=update
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelrepositories,verbs=get;list;watch
-// +kubebuilder:rbac:groups=modeldock.wutz.dev,resources=modelartifacts,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelexports,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelexports/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelexports/finalizers,verbs=update
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelrepositories,verbs=get;list;watch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelartifacts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods;secrets,verbs=get;list;watch
 
@@ -113,7 +113,7 @@ func (r *ModelExportReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if mexp.Status.StartTime == nil {
 			mexp.Status.StartTime = &now
 		}
-		setCondition(&mexp.Status.Conditions, "Exported", metav1.ConditionFalse, "JobScheduled", "Created unprivileged modeldock-exporter Job")
+		setCondition(&mexp.Status.Conditions, "Exported", metav1.ConditionFalse, "JobScheduled", "Created unprivileged modelhub-exporter Job")
 		if err := r.Status().Update(ctx, &mexp); err != nil {
 			return ctrl.Result{}, err
 		}

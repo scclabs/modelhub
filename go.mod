@@ -1,4 +1,4 @@
-module github.com/wutz/modeldock
+module github.com/scclabs/modelhub
 
 go 1.26.0
 

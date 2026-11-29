@@ -25,7 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 func TestResolveHarborProjectAndRepo_WorkspaceLabels(t *testing.T) {
@@ -97,7 +97,7 @@ func TestResolveHarborProjectAndRepo_WorkspaceLabels(t *testing.T) {
 			wantRepo:    "llama3",
 		},
 		{
-			name: "legacy workspace.wutz.dev/project label remains supported",
+			name: "legacy workspace.scclabs.dev/project label remains supported",
 			repo: &modeldockv1alpha1.ModelRepository{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "mistral",

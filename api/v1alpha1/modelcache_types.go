@@ -72,7 +72,7 @@ type NodeLocalNVMeCacheConfig struct {
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 
 	// HostCacheRoot sets the host directory root for CAS blobs and hardlink manifest views.
-	// +kubebuilder:default=/var/lib/modeldock/cas
+	// +kubebuilder:default=/var/lib/modelhub/cas
 	// +optional
 	HostCacheRoot string `json:"hostCacheRoot,omitempty"`
 }

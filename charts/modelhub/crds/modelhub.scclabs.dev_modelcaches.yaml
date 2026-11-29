@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
-  name: modelcaches.modeldock.wutz.dev
+  name: modelcaches.modelhub.scclabs.dev
 spec:
-  group: modeldock.wutz.dev
+  group: modelhub.scclabs.dev
   names:
     kind: ModelCache
     listKind: ModelCacheList
@@ -85,7 +85,7 @@ spec:
                 description: NodeLocalNVMe configures node-local NVMe hardlink caching.
                 properties:
                   hostCacheRoot:
-                    default: /var/lib/modeldock/cas
+                    default: /var/lib/modelhub/cas
                     description: HostCacheRoot sets the host directory root for CAS
                       blobs and hardlink manifest views.
                     type: string

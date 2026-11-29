@@ -35,9 +35,9 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/modelmeta"
-	"github.com/wutz/modeldock/pkg/oci"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/modelmeta"
+	"github.com/scclabs/modelhub/pkg/oci"
 )
 
 // HubExportOptions configures streaming relay from HuggingFace or ModelScope directly into Harbor.

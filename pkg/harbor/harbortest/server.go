@@ -33,8 +33,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wutz/modeldock/pkg/harbor"
-	"github.com/wutz/modeldock/pkg/oci"
+	"github.com/scclabs/modelhub/pkg/harbor"
+	"github.com/scclabs/modelhub/pkg/oci"
 )
 
 // Server is an in-process Harbor v2.10+ REST API, Token Service, OCI v1.1 Registry,

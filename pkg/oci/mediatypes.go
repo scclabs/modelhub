@@ -19,7 +19,7 @@ package oci
 import (
 	"time"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 const (
@@ -42,26 +42,26 @@ const (
 	// AnnotationImageTitle records the original file name (OCI image title).
 	AnnotationImageTitle = "org.opencontainers.image.title"
 	// AnnotationContents lists packed config files inside the config tar+zstd layer.
-	AnnotationContents = "modeldock.wutz.dev/contents"
+	AnnotationContents = "modelhub.scclabs.dev/contents"
 	// AnnotationSafetensorsHeaderSize records byte length of the safetensors JSON header for HTTP Range reads.
-	AnnotationSafetensorsHeaderSize = "modeldock.wutz.dev/safetensors.header-size"
+	AnnotationSafetensorsHeaderSize = "modelhub.scclabs.dev/safetensors.header-size"
 	// AnnotationFileSHA256 records the whole-file SHA256 hex digest when a large file is split into chunks.
-	AnnotationFileSHA256 = "modeldock.wutz.dev/file.sha256"
+	AnnotationFileSHA256 = "modelhub.scclabs.dev/file.sha256"
 	// AnnotationChunkIndex records 0-based chunk index for split oversized weight layers.
-	AnnotationChunkIndex = "modeldock.wutz.dev/chunk.index"
+	AnnotationChunkIndex = "modelhub.scclabs.dev/chunk.index"
 	// AnnotationChunkOffset records byte offset into target file for split oversized weight layers.
-	AnnotationChunkOffset = "modeldock.wutz.dev/chunk.offset"
+	AnnotationChunkOffset = "modelhub.scclabs.dev/chunk.offset"
 	// AnnotationChunkTotalSize records total original file size for split oversized weight layers.
-	AnnotationChunkTotalSize = "modeldock.wutz.dev/chunk.total-size"
+	AnnotationChunkTotalSize = "modelhub.scclabs.dev/chunk.total-size"
 
 	// AnnotationArtifactType records FullWeight | LoRAAdapter | DraftModel.
-	AnnotationArtifactType = "modeldock.wutz.dev/artifact-type"
+	AnnotationArtifactType = "modelhub.scclabs.dev/artifact-type"
 	// AnnotationArchitecture records model architecture.
-	AnnotationArchitecture = "modeldock.wutz.dev/architecture"
+	AnnotationArchitecture = "modelhub.scclabs.dev/architecture"
 	// AnnotationPrecision records weight precision.
-	AnnotationPrecision = "modeldock.wutz.dev/precision"
+	AnnotationPrecision = "modelhub.scclabs.dev/precision"
 	// AnnotationTrainTaskID records TrainPilot TASK_ID.
-	AnnotationTrainTaskID = "modeldock.wutz.dev/train-task-id"
+	AnnotationTrainTaskID = "modelhub.scclabs.dev/train-task-id"
 )
 
 // Descriptor describes an OCI content-addressable blob.

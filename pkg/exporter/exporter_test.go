@@ -28,12 +28,12 @@ import (
 	"testing"
 	"time"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/exporter"
-	"github.com/wutz/modeldock/pkg/harbor"
-	"github.com/wutz/modeldock/pkg/harbor/harbortest"
-	"github.com/wutz/modeldock/pkg/oci"
-	"github.com/wutz/modeldock/pkg/puller"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/exporter"
+	"github.com/scclabs/modelhub/pkg/harbor"
+	"github.com/scclabs/modelhub/pkg/harbor/harbortest"
+	"github.com/scclabs/modelhub/pkg/oci"
+	"github.com/scclabs/modelhub/pkg/puller"
 )
 
 func buildSafetensors(t *testing.T, byteLen int) []byte {

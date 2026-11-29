@@ -1,21 +1,21 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "modeldock.fullname" . }}
+  name: {{ include "modelhub.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "modeldock.labels" . | nindent 4 }}
+    {{- include "modelhub.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
-      {{- include "modeldock.selectorLabels" . | nindent 6 }}
+      {{- include "modelhub.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "modeldock.selectorLabels" . | nindent 8 }}
+        {{- include "modelhub.selectorLabels" . | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "modeldock.fullname" . }}
+      serviceAccountName: {{ include "modelhub.fullname" . }}
       securityContext:
         runAsNonRoot: true
       containers:
@@ -54,7 +54,7 @@ spec:
             - name: ENABLE_WEBHOOKS
               value: {{ .Values.webhooks.enabled | quote }}
             {{- if .Values.harborWebhook.secret }}
-            - name: MODELDOCK_HARBOR_WEBHOOK_SECRET
+            - name: MODELHUB_HARBOR_WEBHOOK_SECRET
               value: {{ .Values.harborWebhook.secret | quote }}
             {{- end }}
           ports:

@@ -28,7 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 // InspectOptions controls pre-flight directory scanning and security policies.
@@ -54,7 +54,7 @@ type ConfigFile struct {
 	Size    int64
 }
 
-// InspectionResult summarizes extracted ModelDock metadata and classified files.
+// InspectionResult summarizes extracted ModelHub metadata and classified files.
 type InspectionResult struct {
 	ConfigFiles         []ConfigFile
 	WeightFiles         []WeightFile

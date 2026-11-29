@@ -33,10 +33,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
-	"github.com/wutz/modeldock/pkg/exporter"
-	"github.com/wutz/modeldock/pkg/harbor"
-	"github.com/wutz/modeldock/pkg/oci"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/pkg/exporter"
+	"github.com/scclabs/modelhub/pkg/harbor"
+	"github.com/scclabs/modelhub/pkg/oci"
 )
 
 func buildTestSafetensors(byteLen int) []byte {
@@ -56,7 +56,7 @@ func buildTestSafetensors(byteLen int) []byte {
 	return buf.Bytes()
 }
 
-var _ = Describe("ModelDock Controllers End-to-End Integration", func() {
+var _ = Describe("ModelHub Controllers End-to-End Integration", func() {
 	const timeout = 15 * time.Second
 	const interval = 200 * time.Millisecond
 	const testNamespace = "forge-acme"
@@ -191,7 +191,7 @@ var _ = Describe("ModelDock Controllers End-to-End Integration", func() {
 				Labels:    map[string]string{"job-name": "mexp-export-v1"},
 			},
 			Spec: corev1.PodSpec{
-				Containers: []corev1.Container{{Name: "exporter", Image: "ghcr.io/wutz/modeldock-exporter:test"}},
+				Containers: []corev1.Container{{Name: "exporter", Image: "ghcr.io/scclabs/modelhub-exporter:test"}},
 			},
 		}
 		Expect(k8sClient.Create(ctx, jobPod)).To(Succeed())

@@ -26,7 +26,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 var modelexportlog = logf.Log.WithName("modelexport-resource")
@@ -39,7 +39,7 @@ func SetupModelExportWebhookWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
-// +kubebuilder:webhook:path=/mutate-modeldock-wutz-dev-v1alpha1-modelexport,mutating=true,failurePolicy=fail,sideEffects=None,groups=modeldock.wutz.dev,resources=modelexports,verbs=create;update,versions=v1alpha1,name=mmodelexport-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/mutate-modelhub-scclabs-dev-v1alpha1-modelexport,mutating=true,failurePolicy=fail,sideEffects=None,groups=modelhub.scclabs.dev,resources=modelexports,verbs=create;update,versions=v1alpha1,name=mmodelexport-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // ModelExportDefaulter populates sensible defaults on ModelExport.
 // +kubebuilder:object:generate=false
@@ -61,7 +61,7 @@ func (d *ModelExportDefaulter) Default(_ context.Context, obj *modeldockv1alpha1
 	return nil
 }
 
-// +kubebuilder:webhook:path=/validate-modeldock-wutz-dev-v1alpha1-modelexport,mutating=false,failurePolicy=fail,sideEffects=None,groups=modeldock.wutz.dev,resources=modelexports,verbs=create;update,versions=v1alpha1,name=vmodelexport-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-modelhub-scclabs-dev-v1alpha1-modelexport,mutating=false,failurePolicy=fail,sideEffects=None,groups=modelhub.scclabs.dev,resources=modelexports,verbs=create;update,versions=v1alpha1,name=vmodelexport-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // ModelExportValidator validates source selection, target repository existence, and baseModelRef cross-namespace visibility.
 // +kubebuilder:object:generate=false

@@ -29,7 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	modeldockv1alpha1 "github.com/wutz/modeldock/api/v1alpha1"
+	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
 // InstanceConfig describes connection settings for a Harbor registry instance.
@@ -89,22 +89,22 @@ func (r *Resolver) Resolve(ctx context.Context, instanceRef string) (*InstanceCo
 	}
 
 	// Fallback to environment variables when Secret is not present (dev/test).
-	endpoint := os.Getenv("MODELDOCK_HARBOR_ENDPOINT")
+	endpoint := os.Getenv("MODELHUB_HARBOR_ENDPOINT")
 	if endpoint == "" {
 		return nil, fmt.Errorf(
-			"harbor instance %q not found in namespace %q and MODELDOCK_HARBOR_ENDPOINT is unset",
+			"harbor instance %q not found in namespace %q and MODELHUB_HARBOR_ENDPOINT is unset",
 			instanceRef, sysNS,
 		)
 	}
-	insecure, _ := strconv.ParseBool(os.Getenv("MODELDOCK_HARBOR_INSECURE"))
+	insecure, _ := strconv.ParseBool(os.Getenv("MODELHUB_HARBOR_INSECURE"))
 	return &InstanceConfig{
 		Name:            instanceRef,
 		Endpoint:        strings.TrimRight(endpoint, "/"),
 		RegistryHost:    hostFromURL(endpoint),
-		Username:        os.Getenv("MODELDOCK_HARBOR_USERNAME"),
-		Password:        os.Getenv("MODELDOCK_HARBOR_PASSWORD"),
+		Username:        os.Getenv("MODELHUB_HARBOR_USERNAME"),
+		Password:        os.Getenv("MODELHUB_HARBOR_PASSWORD"),
 		InsecureSkipTLS: insecure,
-		ProxyURL:        os.Getenv("MODELDOCK_DRAGONFLY_PROXY"),
+		ProxyURL:        os.Getenv("MODELHUB_DRAGONFLY_PROXY"),
 	}, nil
 }
 

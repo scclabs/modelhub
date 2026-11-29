@@ -1,15 +1,15 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/wutz/modeldock
+  repository: ghcr.io/scclabs/modelhub
   tag: latest
   pullPolicy: IfNotPresent
 
 exporter:
-  image: ghcr.io/wutz/modeldock-exporter:latest
+  image: ghcr.io/scclabs/modelhub-exporter:latest
 
 puller:
-  image: ghcr.io/wutz/modeldock-puller:latest
+  image: ghcr.io/scclabs/modelhub-puller:latest
 
 harbor:
   secretName: default-harbor
@@ -22,7 +22,7 @@ harbor:
 
 casStorage:
   createPVC: false
-  pvcName: modeldock-cas-shared
+  pvcName: modelhub-cas-shared
   storageClassName: ""
   accessModes:
     - ReadWriteMany
