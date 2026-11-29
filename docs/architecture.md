@@ -6,10 +6,10 @@
 
 ## 1. 背景与为什么独立为单独 Operator
 
-在同时包含交互式开发（`DevPilot`）、分布式训练/强化学习（`TrainPilot`）与分布式在线推理（`InferPilot`）的容器云平台中，模型资产如果直接附属在训练或推理控制面内部，会迅速遇到四个结构性矛盾：
+在同时包含交互式开发（`DevBox`）、分布式训练/强化学习（`TrainJob`）与分布式在线推理（`InferSvc`）的容器云平台中，模型资产如果直接附属在训练或推理控制面内部，会迅速遇到四个结构性矛盾：
 
-1. **跨集群与安全域隔离**：训练集群（高带宽 RoCE/RDMA、高抢占率）与在线推理集群（高可用、公网 API 暴露）通常物理分离。若注册中心内嵌于 `InferPilot`，训练任务导出模型必须跨安全域调用推理控制面接口。
-2. **多源异构输入**：推理服务消费的模型不仅来自内部 `TrainPilot` 产出的 Checkpoint，还包括平台同步的开源基座（HuggingFace / ModelScope）、`DevPilot` 交互式微调产物、离线量化（FP8 / AWQ）流水线产物以及租户自主上传的私有权重。
+1. **跨集群与安全域隔离**：训练集群（高带宽 RoCE/RDMA、高抢占率）与在线推理集群（高可用、公网 API 暴露）通常物理分离。若注册中心内嵌于 `InferSvc`，训练任务导出模型必须跨安全域调用推理控制面接口。
+2. **多源异构输入**：推理服务消费的模型不仅来自内部 `TrainJob` 产出的 Checkpoint，还包括平台同步的开源基座（HuggingFace / ModelScope）、`DevBox` 交互式微调产物、离线量化（FP8 / AWQ）流水线产物以及租户自主上传的私有权重。
 3. **100:1 的生命周期漏斗**：一次训练任务会高频落盘数十个中间 Checkpoint，但只有经过评测（Eval）验证的极少数版本会进入生产推理池。中间需要独立的状态门禁（`Staging` → `Verified` → `Production`）与不可变版本锚定。
 4. **复用云原生基础设施红利**：平台已具备成熟的 **Harbor + 对象存储 + Dragonfly P2P** 镜像基础设施。若另起炉灶维护一套基于传统 MLflow 或自定义 HTTP 文件服务的模型中心，不仅重复建设鉴权、配额、跨机房同步与垃圾回收，也无法享受 OCI 分片并发拉取和 P2P 分发加速。
 
@@ -34,8 +34,8 @@
 
 ```text
 ┌───────────────────────────────── 上游生产端 (Producer) ─────────────────────────────────┐
-│  1. TrainPilot (TrainTask SFT / RL 里程碑保存)                                           │
-│  2. DevPilot (DevBox 交互式调优 / 量化脚本产出)                                          │
+│  1. TrainJob (TrainTask SFT / RL 里程碑保存)                                           │
+│  2. DevBox (DevBox 交互式调优 / 量化脚本产出)                                          │
 │  3. 外部模型源同步 (HuggingFace / ModelScope / 租户私有 ORAS 推送)                       │
 └───────────────────────────────┬─────────────────────────────────────────────────────────┘
                                 │ 创建 ModelExport CR (声明源路径/源地址 + 目标 ModelRepository)
@@ -58,8 +58,8 @@
                                                                     │ 零拷贝挂载 / 动态热加载
                                                                     ▼
 ┌───────────────────────────────── 下游消费端 (Consumer) ─────────────────────────────────┐
-│  1. InferPilot (InferenceService 独占/公共推理池、LoRABinding 共享基座热挂载)            │
-│  2. TrainPilot (下一阶段 SFT / RL Actor 初始权重挂载)                                    │
+│  1. InferSvc (InferenceService 独占/公共推理池、LoRABinding 共享基座热挂载)            │
+│  2. TrainJob (下一阶段 SFT / RL Actor 初始权重挂载)                                    │
 │  3. 自动化评测任务 (Eval Job) / 离线量化任务 (FP8 / AWQ Quantization Job)                │
 └─────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -92,17 +92,17 @@ BF16 / FP16 / FP8 浮点权重张量的信息熵极高，`gzip` 或 `zstd` 压�
 虽然 Kubernetes 正在演进原生 `ImageVolume`（KEP-4639），但在当前生产环境中，让几十个 GPU 节点各自通过 kubelet 拉取上百 GB OCI 制品仍会拖慢弹性扩容速度。ModelHub 主推 **`ModelCache` 共享存储 CAS 模式**：
 - 由 `modelhub-puller` 将 Harbor 中的 OCI 模型一次性并发拉取到高性能共享文件系统（如 `AxonFS`、JuiceFS、CephFS、VAST NFS）的只读内容寻址目录：`<cache-root>/sha256/<manifest-digest>/`；
 - 校验全部分片完成后原子写入 `.ready` 标记文件；
-- 同一集群内无论扩容 1 个还是 64 个 `InferPilot` 推理副本，Pod 启动均以 `ReadOnlyMany` + `subPath: sha256/<manifest-digest>` 毫秒级直接挂载，实现**“一次预热、全集群零等待扩容”**。
+- 同一集群内无论扩容 1 个还是 64 个 `InferSvc` 推理副本，Pod 启动均以 `ReadOnlyMany` + `subPath: sha256/<manifest-digest>` 毫秒级直接挂载，实现**“一次预热、全集群零等待扩容”**。
 - 同时保留 **节点本地 NVMe HostPath 缓存模式** 供无高性能共享文件系统的集群或超低延迟加载场景选用。
 
 ### D6：一等公民支持 `LoRAAdapter` 与基座强兼容校验
 多租户微调与强化学习大量产出百 MB 级的 LoRA 适配器。ModelHub 在 CRD 层强制区分 `FullWeight` 与 `LoRAAdapter`：
 - 当 `artifactType: LoRAAdapter` 时，必须声明 `baseModelRef`（锁定基座模型的名称与推荐 Digest）并自动解析 `adapter_config.json` 提取 `r`（Rank）、`lora_alpha`、`target_modules`；
-- 下游 `InferPilot` 创建 `LoRABinding` 时，Admission Webhook 会直接比对目标共享基座 `InferenceService` 的基座模型与 `max_lora_rank`，在准入阶段拦截不兼容挂载，防止打挂线上共享 vLLM 实例。
+- 下游 `InferSvc` 创建 `LoRABinding` 时，Admission Webhook 会直接比对目标共享基座 `InferenceService` 的基座模型与 `max_lora_rank`，在准入阶段拦截不兼容挂载，防止打挂线上共享 vLLM 实例。
 
 ### D7：严格划清强化学习（RL）协同的“慢路径”与“快路径”
 - **慢路径（归属 ModelHub）**：RL 训练的初始 SFT 基座读取、训练过程中每隔数百步保存的 Milestone Checkpoint、以及训练结束后的最终 Policy 模型发布，均通过 `ModelExport` → `ModelArtifact` 纳管。
-- **快路径（严禁经过 ModelHub）**：GRPO / PPO 在线采样（Rollout）过程中每一步（秒级）的 Actor → Rollout Engine 权重刷新，完全走 `TrainPilot` 与 `InferPilot` 之间的 RDMA / NCCL / NIXL 内存同步通道（见 `InferPilot` 的 `RolloutChannel` 设计），绝不写入 Harbor 或创建 `ModelArtifact`。
+- **快路径（严禁经过 ModelHub）**：GRPO / PPO 在线采样（Rollout）过程中每一步（秒级）的 Actor → Rollout Engine 权重刷新，完全走 `TrainJob` 与 `InferSvc` 之间的 RDMA / NCCL / NIXL 内存同步通道（见 `InferSvc` 的 `RolloutChannel` 设计），绝不写入 Harbor 或创建 `ModelArtifact`。
 
 ### D8：多租户 Namespace 映射与三级可见性控制
 - 每个租户工作空间 Namespace（带 `workspace.scclabs.dev/name: <tenant>` 标签，向下兼容旧 `workspace.scclabs.dev/project`，缺省回退至 Namespace 名）中的 `ModelRepository` 自动映射到 Harbor 中的 `models-<tenant>` 私有项目，Robot Account 凭证仅下发至该 Namespace。
@@ -110,7 +110,7 @@ BF16 / FP16 / FP8 浮点权重张量的信息熵极高，`gzip` 或 `zstd` 压�
 - 支持三级可见性：`Private`（仅本 Namespace 可引用）、`WorkspaceShared`（显式白名单授权其他租户 Namespace 引用）、`Public`（全集群任意租户可读，支持直接作为租户 LoRA 的基座或一键拉起专属推理池）。
 
 ### D9：拒绝在仓库中保存 `pickle` / 任意代码执行隐患（安全默认项）
-`modelhub-exporter` 默认开启格式安全策略：优先要求 `.safetensors` 权重格式；若历史模型包含 `.bin` / `.pt`（PyTorch Pickle），必须在 `ModelExport` 中显式声明 `allowUnsafeFormats: true` 并在生成的 `ModelArtifact` 状态打上 `UnsafeSerialization= true` 警示标签，同时对 `trust_remote_code` 需求显式标记，供 `InferPilot` 安全策略引擎审计。
+`modelhub-exporter` 默认开启格式安全策略：优先要求 `.safetensors` 权重格式；若历史模型包含 `.bin` / `.pt`（PyTorch Pickle），必须在 `ModelExport` 中显式声明 `allowUnsafeFormats: true` 并在生成的 `ModelArtifact` 状态打上 `UnsafeSerialization= true` 警示标签，同时对 `trust_remote_code` 需求显式标记，供 `InferSvc` 安全策略引擎审计。
 
 ### D10：跨集群事件驱动联动（Harbor Webhook → Operator）
 除主动轮询外，ModelHub 控制器内置轻量级 Harbor Webhook 接收端点：当外部开发者使用 `oras` /ModelHub CLI 直接向 Harbor 推送合规模型，或主训练集群 Harbor 向推理集群 Harbor 完成跨站复制（Replication）时，Webhook 自动触发对应 `ModelRepository` 扫描并在集群内生成 `ModelArtifact`，必要时根据策略自动创建 `ModelCache` 提前完成冷启动预热。

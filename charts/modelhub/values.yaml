@@ -2,14 +2,17 @@ replicaCount: 1
 
 image:
   repository: ghcr.io/scclabs/modelhub
-  tag: latest
+  # Defaults to .Chart.AppVersion when empty.
+  tag: ""
   pullPolicy: IfNotPresent
 
 exporter:
-  image: ghcr.io/scclabs/modelhub-exporter:latest
+  # Empty defaults to ghcr.io/scclabs/modelhub-exporter:<appVersion>.
+  image: ""
 
 puller:
-  image: ghcr.io/scclabs/modelhub-puller:latest
+  # Empty defaults to ghcr.io/scclabs/modelhub-puller:<appVersion>.
+  image: ""
 
 harbor:
   secretName: default-harbor

@@ -1,12 +1,12 @@
 # 训推协同与多租户安全边界
 
-本文档定义 ModelHub 如何与上游训练任务（`TrainPilot`）、强化学习（RL）工作流以及下游推理服务（`InferPilot`）协同，并确立多租户隔离边界。
+本文档定义 ModelHub 如何与上游训练任务（`TrainJob`）、强化学习（RL）工作流以及下游推理服务（`InferSvc`）协同，并确立多租户隔离边界。
 
 ---
 
-## 1. 与 `TrainPilot`（SFT / 预训练）的标准协同流水线
+## 1. 与 `TrainJob`（SFT / 预训练）的标准协同流水线
 
-在 `TrainPilot` 中，每个 `TrainTask` 均注入平台保留环境变量 `TASK_ID`、`RUN_ID`、`RESTART_COUNT`，并将 Checkpoint 落盘在共享 PVC 的固定目录结构下。ModelHub 提供两种无缝衔接方式：
+在 `TrainJob` 中，每个 `TrainTask` 均注入平台保留环境变量 `TASK_ID`、`RUN_ID`、`RESTART_COUNT`，并将 Checkpoint 落盘在共享 PVC 的固定目录结构下。ModelHub 提供两种无缝衔接方式：
 
 ### 1.1 声明式自动归档（任务结束后导出）
 
@@ -25,7 +25,7 @@ TrainTask (Succeeded)
 人工或策略门禁晋级 stage: Production
    │  触发 ModelRepository.autoWarmupStages 自动就绪 ModelCache
    ▼
-InferPilot 监听到新 Production 版本 → 创建 LoRABinding 或按权重灰度滚动更新 InferenceService
+InferSvc 监听到新 Production 版本 → 创建 LoRABinding 或按权重灰度滚动更新 InferenceService
 ```
 
 ### 1.2 训练中里程碑异步归档（不阻塞 GPU 训练进程）
@@ -43,7 +43,7 @@ InferPilot 监听到新 Production 版本 → 创建 LoRABinding 或按权重灰
 | 协同环节 | 频率与延迟要求 | 是否经过 ModelHub | 承载机制 |
 | --- | --- | --- | --- |
 | **RL 初始基座加载**（Actor / Critic / Reference / Rollout 池冷启动） | 任务启动时 1 次，要求分钟级内多节点同时挂载 | **是（慢路径）** | 引用同一份 `ModelArtifact` 的 `ModelCache` 只读卷，保证训练侧 Reference 模型与推理侧初始 Rollout 模型 Digest 100% 一致 |
-| **RL 在线 Step 权重刷新**（GRPO/PPO 每步策略更新同步给推理池） | 每数十秒～数分钟 1 次，要求 **秒级完成** | **否（快路径旁路）** | 由 `TrainPilot` Actor 节点与 `InferPilot` Rollout 池通过 **NCCL / RDMA / NIXL** 直接覆写显存权重并刷新 KV Cache（由 `InferPilot` `RolloutChannel` 协调） |
+| **RL 在线 Step 权重刷新**（GRPO/PPO 每步策略更新同步给推理池） | 每数十秒～数分钟 1 次，要求 **秒级完成** | **否（快路径旁路）** | 由 `TrainJob` Actor 节点与 `InferSvc` Rollout 池通过 **NCCL / RDMA / NIXL** 直接覆写显存权重并刷新 KV Cache（由 `InferSvc` `RolloutChannel` 协调） |
 | **RL 里程碑保存与最终策略交付** | 每数百步或收敛结束时，保留最优 Reward 版本上线 | **是（慢路径）** | 从 Actor 保存的 PVC Checkpoint 触发 `ModelExport` 入库 Harbor，晋级为 `Production` 后交付线上生产流量 |
 
 > **设计红线**：严禁将 RL 每个训练 Step 的临时权重推送至 Harbor 或生成 `ModelArtifact`。这不仅会因落盘与 HTTP 传输把单步延迟拉长 10 倍以上，还会在 Harbor 与 etcd 中堆积数万个无意义的瞬态版本。
@@ -86,7 +86,7 @@ InferPilot 监听到新 Production 版本 → 创建 LoRABinding 或按权重灰
 
 当租户 A（Namespace `forge-tenant-a`）创建：
 - 引用基座 `baseModelRef` 的 `ModelArtifact` / `ModelExport`；或
-- 在 `InferPilot` 中创建引用某个 `ModelArtifact` 的 `InferenceService` / `LoRABinding`
+- 在 `InferSvc` 中创建引用某个 `ModelArtifact` 的 `InferenceService` / `LoRABinding`
 
 准入控制器强制校验目标 `ModelArtifact` 所属 `ModelRepository` 的可见性契约：
 1. 若目标位于同 Namespace：放行；

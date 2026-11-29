@@ -81,7 +81,7 @@ ModelHub 推送至 Harbor 的每一个模型版本都是一个符合 **OCI Image
 
 ## 3. `modelhub-puller` 与 `ModelCache` 极速挂载交付
 
-当 `InferPilot` 需要将某个 70B 模型扩容至 8 个副本时，若由 8 个推理 Pod 的 `initContainer` 各自拉取 140 GB，总网络流量高达 `1.12 TB`。ModelHub 通过 `ModelCache` 提供两级缓存交付模型：
+当 `InferSvc` 需要将某个 70B 模型扩容至 8 个副本时，若由 8 个推理 Pod 的 `initContainer` 各自拉取 140 GB，总网络流量高达 `1.12 TB`。ModelHub 通过 `ModelCache` 提供两级缓存交付模型：
 
 ### 3.1 模式一：共享文件系统 CAS 缓存池（`SharedFilesystem`，主推）
 
@@ -100,7 +100,7 @@ ModelHub 推送至 Harbor 的每一个模型版本都是一个符合 **OCI Image
            └── .modelhub-ready     # 全部文件 fsync 校验通过后最后写入的完成信标
    ```
 2. **并发幂等**：即便多个 `ModelCache` 或控制循环同时请求预热同一 Digest，通过 K8s Lease / 原子目录 `rename` 保证只执行一次拉取。
-3. **跨 Namespace 安全暴露**：租户推理 Pod **绝不挂载整个 `/modelhub-cas` 根目录**。ModelHub 为目标 Namespace 按需绑定只读 PVC 并由 `InferPilot` 注入精确到 `subPath: sha256/<digest>` 的只读挂载（`readOnly: true`），租户容器只能看到自身获权引用的那一个模型目录。
+3. **跨 Namespace 安全暴露**：租户推理 Pod **绝不挂载整个 `/modelhub-cas` 根目录**。ModelHub 为目标 Namespace 按需绑定只读 PVC 并由 `InferSvc` 注入精确到 `subPath: sha256/<digest>` 的只读挂载（`readOnly: true`），租户容器只能看到自身获权引用的那一个模型目录。
 
 ### 3.2 模式二：GPU 节点本地 NVMe 缓存池（`NodeLocalNVMe`）
 
@@ -116,4 +116,4 @@ ModelHub 推送至 Harbor 的每一个模型版本都是一个符合 **OCI Image
 
 对于体积通常在 `50 MiB ~ 1 GiB` 的 `LoRAAdapter`：
 - 当共享基座推理池已经挂载了公共/租户 LoRA 缓存卷时，`ModelCache` 预热完成后新 LoRA 目录在毫秒级内对运行中的 `vLLM` Pod 可见；
-- `InferPilot` 的 `LoRABinding` 控制器随即调用 `vLLM` `/v1/load_lora_adapter` 本地路径加载接口，**全程无需重启基座 Pod，从训练导出到线上可调用可在 15 秒内闭环**。
+- `InferSvc` 的 `LoRABinding` 控制器随即调用 `vLLM` `/v1/load_lora_adapter` 本地路径加载接口，**全程无需重启基座 Pod，从训练导出到线上可调用可在 15 秒内闭环**。

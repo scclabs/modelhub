@@ -1,10 +1,12 @@
 apiVersion: v2
 name: modelhub
-description: Kubernetes Model Registry & OCI ModelPack Delivery Operator powered by Harbor
+description: 基于 Harbor 与 OCI ModelPack 的 Kubernetes 模型注册、导出与 CAS 缓存分发算子
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
 home: https://github.com/scclabs/modelhub
+sources:
+  - https://github.com/scclabs/modelhub
 keywords:
   - kubernetes
   - operator
@@ -13,3 +15,5 @@ keywords:
   - modelpack
   - llm
   - inference
+annotations:
+  org.opencontainers.image.source: https://github.com/scclabs/modelhub
