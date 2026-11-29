@@ -414,9 +414,40 @@ func (s *Server) handleQuotasAPI(w http.ResponseWriter, r *http.Request, p strin
 func (s *Server) handleRobotsAPI(w http.ResponseWriter, r *http.Request, p string) {
 	switch {
 	case p == robotsAPIPath && r.Method == http.MethodGet:
+		q := r.URL.Query().Get("q")
+		var filterProjName string
+		if strings.Contains(q, "Level=project") {
+			var pid int64
+			for part := range strings.SplitSeq(q, ",") {
+				if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && k == "ProjectID" {
+					pid, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+				}
+			}
+			if pid <= 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"errors": []map[string]string{{
+						"code":    "BAD_REQUEST",
+						"message": "must with project ID when to query project robots",
+					}},
+				})
+				return
+			}
+			s.mu.RLock()
+			for _, pr := range s.projects {
+				if pr.ProjectID == pid {
+					filterProjName = pr.Name
+					break
+				}
+			}
+			s.mu.RUnlock()
+		}
 		s.mu.RLock()
 		out := make([]harbor.Robot, 0, len(s.robots))
 		for _, rb := range s.robots {
+			if filterProjName != "" && rb.ProjectName != filterProjName {
+				continue
+			}
 			copyRb := rb.Robot
 			copyRb.Secret = "" // Harbor never returns secret on GET
 			out = append(out, copyRb)
