@@ -1,0 +1,34 @@
+# A public base model. Its files live at <pool root>/qwen3-32b-instruct/<version>.
+# Register versions as Preparing (or let `modelhub-publish publish --register`
+# add them); modelhub-publish fills digest, size and servingProfile and marks
+# them Ready after the directory is published.
+apiVersion: modelhub.scclabs.dev/v1alpha1
+kind: ClusterModel
+metadata:
+  name: qwen3-32b-instruct
+spec:
+  displayName: Qwen3-32B-Instruct (BF16)
+  category: LLM
+  tags: [qwen, chat]
+  poolRef: public-models
+  artifactType: FullWeight
+  defaultVersion: v1
+  versions:
+    - version: v1
+      state: Ready
+      size: 61.4GiB
+      fileCount: 21
+      shardCount: 16
+      servingProfile:
+        architecture: Qwen3ForCausalLM
+        parameterSize: 32B
+        precision: BF16
+        serializationFormat: safetensors
+        minVRAMGiB: 71
+        maxPositionEmbeddings: 32768
+        hasChatTemplate: true
+        recommendedEngine: vllm
+        recommendedTensorParallel: 2
+      lineage:
+        sourceType: HuggingFace
+        externalRevision: Qwen/Qwen3-32B

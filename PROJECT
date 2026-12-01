@@ -11,11 +11,10 @@ repo: github.com/scclabs/modelhub
 resources:
 - api:
     crdVersion: v1
-    namespaced: true
   controller: true
   domain: scclabs.dev
   group: modelhub
-  kind: ModelRepository
+  kind: ClusterModelPool
   path: github.com/scclabs/modelhub/api/v1alpha1
   version: v1alpha1
   webhooks:
@@ -23,37 +22,21 @@ resources:
     webhookVersion: v1
 - api:
     crdVersion: v1
-    namespaced: true
   controller: true
   domain: scclabs.dev
   group: modelhub
-  kind: ModelArtifact
+  kind: ClusterModel
   path: github.com/scclabs/modelhub/api/v1alpha1
   version: v1alpha1
   webhooks:
-    defaulting: true
     validation: true
     webhookVersion: v1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: scclabs.dev
-  group: modelhub
-  kind: ModelExport
-  path: github.com/scclabs/modelhub/api/v1alpha1
-  version: v1alpha1
+- core: true
+  group: core
+  kind: Pod
+  path: k8s.io/api/core/v1
+  version: v1
   webhooks:
     defaulting: true
-    validation: true
     webhookVersion: v1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: scclabs.dev
-  group: modelhub
-  kind: ModelCache
-  path: github.com/scclabs/modelhub/api/v1alpha1
-  version: v1alpha1
 version: "3"

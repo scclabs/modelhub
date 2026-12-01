@@ -1,0 +1,494 @@
+/*
+Copyright 2026 Taizeng Wu.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package hub downloads model repositories from HuggingFace or ModelScope
+// straight into a local staging directory.
+package hub
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	"golang.org/x/sync/errgroup"
+)
+
+// Provider is an external model hub.
+type Provider string
+
+const (
+	// ProviderHuggingFace is huggingface.co or a mirror set through Endpoint / HF_ENDPOINT.
+	ProviderHuggingFace Provider = "HuggingFace"
+	// ProviderModelScope is modelscope.cn or a mirror.
+	ProviderModelScope Provider = "ModelScope"
+)
+
+// Options configures a download.
+type Options struct {
+	Provider Provider
+	RepoID   string
+	// Revision is a branch, tag or commit. Defaults to main (HF) or master (ModelScope).
+	Revision string
+	// Endpoint overrides the hub base URL.
+	Endpoint string
+	// Token is sent as a bearer token for gated repositories.
+	Token string
+	// OutDir receives the files. It is created if missing.
+	OutDir string
+	// Concurrency bounds parallel file downloads. Defaults to 4.
+	Concurrency int
+	// Include keeps only files matching one of these globs (path or base name).
+	Include []string
+	// Exclude drops files matching one of these globs.
+	Exclude []string
+	// IncludeTrainingStates keeps optimizer / scheduler / rng state files.
+	IncludeTrainingStates bool
+	HTTPClient            *http.Client
+}
+
+// File is one entry of a hub repository.
+type File struct {
+	Path   string
+	Size   int64
+	SHA256 string // LFS OID when the hub reports one
+	URL    string
+}
+
+// Result summarizes a download.
+type Result struct {
+	// Revision is the resolved commit when the hub reports one.
+	Revision   string
+	Files      int
+	Bytes      int64
+	Skipped    int
+	Downloaded int
+}
+
+// Download lists the repository and fetches every selected file into
+// OutDir. Files that already exist with the expected size (and LFS sha256,
+// when known) are skipped, and partial downloads resume from *.part files.
+func Download(ctx context.Context, opts Options) (*Result, error) {
+	if opts.RepoID == "" {
+		return nil, errors.New("repoID is required")
+	}
+	if opts.OutDir == "" {
+		return nil, errors.New("output directory is required")
+	}
+	if opts.Concurrency <= 0 {
+		opts.Concurrency = 4
+	}
+	hc := opts.HTTPClient
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	rev, files, err := List(ctx, hc, opts)
+	if err != nil {
+		return nil, err
+	}
+	files = Select(files, opts)
+	if len(files) == 0 {
+		return nil, fmt.Errorf("repository %s has no files to download", opts.RepoID)
+	}
+	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	var bytes, skipped, downloaded atomic.Int64
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(opts.Concurrency)
+	for _, f := range files {
+		g.Go(func() error {
+			dst, err := safeJoin(opts.OutDir, f.Path)
+			if err != nil {
+				return err
+			}
+			done, err := alreadyDownloaded(dst, f)
+			if err != nil {
+				return err
+			}
+			if done {
+				skipped.Add(1)
+				bytes.Add(f.Size)
+				return nil
+			}
+			n, err := fetch(gctx, hc, f, dst, opts.Token)
+			if err != nil {
+				return fmt.Errorf("download %s: %w", f.Path, err)
+			}
+			downloaded.Add(1)
+			bytes.Add(n)
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return &Result{
+		Revision:   rev,
+		Files:      len(files),
+		Bytes:      bytes.Load(),
+		Skipped:    int(skipped.Load()),
+		Downloaded: int(downloaded.Load()),
+	}, nil
+}
+
+// Select applies the default exclusions and the include / exclude globs.
+func Select(files []File, opts Options) []File {
+	out := make([]File, 0, len(files))
+	for _, f := range files {
+		if excludedByDefault(f.Path, opts.IncludeTrainingStates) {
+			continue
+		}
+		if len(opts.Include) > 0 && !matchAny(f.Path, opts.Include) {
+			continue
+		}
+		if matchAny(f.Path, opts.Exclude) {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// List returns the resolved revision and the files of the repository.
+func List(ctx context.Context, hc *http.Client, opts Options) (string, []File, error) {
+	switch opts.Provider {
+	case ProviderModelScope:
+		return listModelScope(ctx, hc, opts)
+	case ProviderHuggingFace, "":
+		return listHuggingFace(ctx, hc, opts)
+	default:
+		return "", nil, fmt.Errorf("unknown provider %q", opts.Provider)
+	}
+}
+
+func listModelScope(ctx context.Context, hc *http.Client, opts Options) (string, []File, error) {
+	rev := opts.Revision
+	if rev == "" {
+		rev = "master"
+	}
+	base := strings.TrimRight(opts.Endpoint, "/")
+	if base == "" {
+		base = "https://modelscope.cn"
+	}
+	apiURL := fmt.Sprintf("%s/api/v1/models/%s/repo/files?Revision=%s&Recursive=True",
+		base, opts.RepoID, url.QueryEscape(rev))
+	body, err := getJSON(ctx, hc, apiURL, opts.Token)
+	if err != nil {
+		return "", nil, fmt.Errorf("list ModelScope files: %w", err)
+	}
+	var resp struct {
+		Data struct {
+			Files []struct {
+				Name     string `json:"Name"`
+				Path     string `json:"Path"`
+				Type     string `json:"Type"`
+				Size     int64  `json:"Size"`
+				Sha256   string `json:"Sha256"`
+				Revision string `json:"Revision"`
+			} `json:"Files"`
+		} `json:"Data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return "", nil, err
+	}
+	resolved := rev
+	var out []File
+	for _, f := range resp.Data.Files {
+		if f.Type == "tree" {
+			continue
+		}
+		p := f.Path
+		if p == "" {
+			p = f.Name
+		}
+		if f.Revision != "" {
+			resolved = f.Revision
+		}
+		out = append(out, File{
+			Path:   p,
+			Size:   f.Size,
+			SHA256: f.Sha256,
+			URL: fmt.Sprintf("%s/api/v1/models/%s/repo?Revision=%s&FilePath=%s",
+				base, opts.RepoID, url.QueryEscape(rev), url.QueryEscape(p)),
+		})
+	}
+	return resolved, out, nil
+}
+
+func listHuggingFace(ctx context.Context, hc *http.Client, opts Options) (string, []File, error) {
+	rev := opts.Revision
+	if rev == "" {
+		rev = "main"
+	}
+	base := strings.TrimRight(opts.Endpoint, "/")
+	if base == "" {
+		base = strings.TrimRight(os.Getenv("HF_ENDPOINT"), "/")
+	}
+	if base == "" {
+		base = "https://huggingface.co"
+	}
+	resolved := resolveHuggingFaceRevision(ctx, hc, base, opts.RepoID, rev, opts.Token)
+	treeURL := fmt.Sprintf("%s/api/models/%s/tree/%s?recursive=true", base, opts.RepoID, url.PathEscape(resolved))
+	body, err := getJSON(ctx, hc, treeURL, opts.Token)
+	if err != nil {
+		return "", nil, fmt.Errorf("list HuggingFace files: %w", err)
+	}
+	var items []struct {
+		Type string `json:"type"`
+		Path string `json:"path"`
+		Size int64  `json:"size"`
+		LFS  *struct {
+			OID  string `json:"oid"`
+			Size int64  `json:"size"`
+		} `json:"lfs"`
+	}
+	if err := json.Unmarshal(body, &items); err != nil {
+		return "", nil, err
+	}
+	var out []File
+	for _, it := range items {
+		if it.Type != "file" {
+			continue
+		}
+		f := File{
+			Path: it.Path,
+			Size: it.Size,
+			URL:  fmt.Sprintf("%s/%s/resolve/%s/%s", base, opts.RepoID, url.PathEscape(resolved), it.Path),
+		}
+		if it.LFS != nil {
+			if it.LFS.Size > 0 {
+				f.Size = it.LFS.Size
+			}
+			f.SHA256 = it.LFS.OID
+		}
+		out = append(out, f)
+	}
+	return resolved, out, nil
+}
+
+func resolveHuggingFaceRevision(ctx context.Context, hc *http.Client, base, repoID, rev, token string) string {
+	body, err := getJSON(ctx, hc, fmt.Sprintf("%s/api/models/%s/revision/%s", base, repoID, url.PathEscape(rev)), token)
+	if err != nil {
+		return rev
+	}
+	var meta struct {
+		SHA string `json:"sha"`
+	}
+	if json.Unmarshal(body, &meta) == nil && meta.SHA != "" {
+		return meta.SHA
+	}
+	return rev
+}
+
+func getJSON(ctx context.Context, hc *http.Client, rawURL, token string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s returned %d: %s", rawURL, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return body, nil
+}
+
+// fetch downloads f into dst through dst.part, resuming a partial file with
+// a Range request, and verifies size and sha256 before the final rename.
+func fetch(ctx context.Context, hc *http.Client, f File, dst, token string) (int64, error) {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return 0, err
+	}
+	part := dst + ".part"
+	var offset int64
+	if st, err := os.Stat(part); err == nil {
+		offset = st.Size()
+		if f.Size > 0 && offset > f.Size {
+			offset = 0
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
+	if err != nil {
+		return 0, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	flags := os.O_CREATE | os.O_WRONLY
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		flags |= os.O_APPEND
+	case http.StatusOK:
+		// The server ignored the Range header; start over.
+		flags |= os.O_TRUNC
+	case http.StatusRequestedRangeNotSatisfiable:
+		// The part file is already complete.
+	default:
+		return 0, fmt.Errorf("GET %s returned %d", f.URL, resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		out, err := os.OpenFile(part, flags, 0o644)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := io.Copy(out, resp.Body); err != nil {
+			_ = out.Close()
+			return 0, err
+		}
+		if err := out.Close(); err != nil {
+			return 0, err
+		}
+	}
+	if err := verify(part, f); err != nil {
+		_ = os.Remove(part)
+		return 0, err
+	}
+	if err := os.Rename(part, dst); err != nil {
+		return 0, err
+	}
+	st, err := os.Stat(dst)
+	if err != nil {
+		return 0, err
+	}
+	return st.Size(), nil
+}
+
+func alreadyDownloaded(dst string, f File) (bool, error) {
+	st, err := os.Stat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if f.Size > 0 && st.Size() != f.Size {
+		return false, nil
+	}
+	return verify(dst, f) == nil, nil
+}
+
+func verify(p string, f File) error {
+	st, err := os.Stat(p)
+	if err != nil {
+		return err
+	}
+	if f.Size > 0 && st.Size() != f.Size {
+		return fmt.Errorf("size mismatch for %s: got %d, want %d", f.Path, st.Size(), f.Size)
+	}
+	if !isSHA256(f.SHA256) {
+		return nil
+	}
+	sum, err := FileSHA256(p)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(sum, f.SHA256) {
+		return fmt.Errorf("sha256 mismatch for %s", f.Path)
+	}
+	return nil
+}
+
+// FileSHA256 returns the lowercase hex sha256 of a file.
+func FileSHA256(p string) (string, error) {
+	fh, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = fh.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, fh); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func isSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+// safeJoin joins a repository path under root and rejects traversal.
+func safeJoin(root, rel string) (string, error) {
+	clean := path.Clean("/" + rel)
+	if rel == "" || strings.Contains(rel, "\\") || clean != "/"+rel {
+		return "", fmt.Errorf("refusing unsafe repository path %q", rel)
+	}
+	return filepath.Join(root, filepath.FromSlash(rel)), nil
+}
+
+func excludedByDefault(p string, includeTrainingStates bool) bool {
+	low := strings.ToLower(p)
+	base := path.Base(low)
+	if strings.HasPrefix(low, ".git/") || base == ".gitattributes" || base == ".gitignore" {
+		return true
+	}
+	if includeTrainingStates {
+		return false
+	}
+	return strings.HasPrefix(base, "optimizer") ||
+		strings.HasPrefix(base, "scheduler.pt") ||
+		strings.HasPrefix(base, "rng_state") ||
+		strings.HasPrefix(base, "zero_pp_rank") ||
+		strings.HasPrefix(low, "wandb/")
+}
+
+func matchAny(p string, patterns []string) bool {
+	base := path.Base(p)
+	for _, pat := range patterns {
+		if ok, _ := path.Match(pat, p); ok {
+			return true
+		}
+		if ok, _ := path.Match(pat, base); ok {
+			return true
+		}
+	}
+	return false
+}

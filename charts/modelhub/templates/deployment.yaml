@@ -12,81 +12,113 @@ spec:
       {{- include "modelhub.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       labels:
         {{- include "modelhub.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
-      serviceAccountName: {{ include "modelhub.fullname" . }}
+      serviceAccountName: {{ include "modelhub.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 10
       containers:
         - name: manager
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "modelhub.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/manager]
           args:
-            - --system-namespace={{ .Release.Namespace }}
-            - --exporter-image={{ .Values.exporter.image | default (printf "ghcr.io/scclabs/modelhub-exporter:%s" .Chart.AppVersion) }}
-            - --puller-image={{ .Values.puller.image | default (printf "ghcr.io/scclabs/modelhub-puller:%s" .Chart.AppVersion) }}
-            - --default-cas-pvc={{ .Values.casStorage.pvcName }}
-            - --health-probe-bind-address=:8081
-            {{- if .Values.leaderElection.enabled }}
             - --leader-elect
+            - --health-probe-bind-address=:8081
+            {{- if .Values.metrics.enabled }}
+            - --metrics-bind-address=:{{ .Values.metrics.port }}
             {{- end }}
-            {{- if .Values.dragonfly.proxyURL }}
-            - --dragonfly-proxy-url={{ .Values.dragonfly.proxyURL }}
-            {{- end }}
-            {{- if .Values.harborWebhook.enabled }}
-            - --harbor-webhook-bind-address=:{{ .Values.harborWebhook.port }}
-            {{- else }}
-            - --harbor-webhook-bind-address=0
-            {{- end }}
-            {{- if .Values.ui.enabled }}
-            - --ui-bind-address=:{{ .Values.ui.port }}
-            - --ui-require-bearer-token={{ .Values.ui.requireBearerToken }}
-            {{- else }}
-            - --ui-bind-address=0
-            {{- end }}
-            {{- if .Values.webhooks.enabled }}
-            - --webhook-port={{ .Values.webhooks.port }}
-            {{- else }}
-            - --webhook-port=-1
-            {{- end }}
+            - --webhook-port={{ .Values.webhook.port }}
+            - --excluded-namespaces={{ include "modelhub.excludedNamespaces" . | fromJsonArray | join "," }}
+            - --cert-rotation={{ not .Values.webhook.certManager.enabled }}
+            - --cert-secret={{ include "modelhub.certSecret" . }}
+            - --cert-service-name={{ include "modelhub.webhookService" . }}
+            - --mutating-webhook-configuration={{ include "modelhub.mutatingName" . }}
+            - --validating-webhook-configuration={{ include "modelhub.validatingName" . }}
+            - --zap-log-level={{ .Values.logLevel }}
           env:
-            - name: ENABLE_WEBHOOKS
-              value: {{ .Values.webhooks.enabled | quote }}
-            {{- if .Values.harborWebhook.secret }}
-            - name: MODELHUB_HARBOR_WEBHOOK_SECRET
-              value: {{ .Values.harborWebhook.secret | quote }}
-            {{- end }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           ports:
-            - name: health
-              containerPort: 8081
-            {{- if .Values.harborWebhook.enabled }}
-            - name: harbor-webhook
-              containerPort: {{ .Values.harborWebhook.port }}
-            {{- end }}
-            {{- if .Values.ui.enabled }}
-            - name: catalog-ui
-              containerPort: {{ .Values.ui.port }}
-            {{- end }}
-            {{- if .Values.webhooks.enabled }}
             - name: webhook
-              containerPort: {{ .Values.webhooks.port }}
+              containerPort: {{ .Values.webhook.port }}
+              protocol: TCP
+            - name: probes
+              containerPort: 8081
+              protocol: TCP
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
             {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
-              port: health
+              port: probes
             initialDelaySeconds: 15
             periodSeconds: 20
           readinessProbe:
             httpGet:
               path: /readyz
-              port: health
+              port: probes
             initialDelaySeconds: 5
             periodSeconds: 10
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
-              drop: ["ALL"]
+              drop: [ALL]
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: cert
+              mountPath: /tmp/k8s-webhook-server/serving-certs
+              readOnly: true
+      volumes:
+        # Filled by cert-controller (default) or cert-manager; kubelet syncs updates.
+        - name: cert
+          secret:
+            secretName: {{ include "modelhub.certSecret" . }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.affinity }}
+      affinity:
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "modelhub.selectorLabels" . | nindent 20 }}
+      {{- end }}

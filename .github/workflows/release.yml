@@ -1,43 +1,33 @@
 name: Release
 
+# Publishing a GitHub release (tag vX.Y.Z or vX.Y.Z-rc.N) is the only way to
+# build the image and the chart, so every published chart points at an image
+# built from the same commit.
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Version to publish, MAJOR.MINOR.PATCH, from main"
-  push:
-    tags:
-      - "v*"
+  release:
+    types: [published]
 
 permissions: {}
 
 env:
   REGISTRY: ghcr.io
+  IMAGE: ghcr.io/scclabs/modelhub
   CHART_REPOSITORY: oci://ghcr.io/scclabs/charts
 
 jobs:
-  images:
+  image:
     permissions:
       contents: read
       packages: write
-    name: Image ${{ matrix.name }}
+    name: Image
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - name: modelhub
-            dockerfile: Dockerfile
-          - name: modelhub-exporter
-            dockerfile: Dockerfile.exporter
-          - name: modelhub-puller
-            dockerfile: Dockerfile.puller
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
+      # Go cross-compiles with TARGETOS/TARGETARCH, so QEMU is not needed.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
 
@@ -52,31 +42,33 @@ jobs:
         id: meta
         uses: docker/metadata-action@c1e51972afc2121e065aed6d45c65596fe445f3f # v5.8.0
         with:
-          images: ${{ env.REGISTRY }}/scclabs/${{ matrix.name }}
+          images: ${{ env.IMAGE }}
+          # {{major}}.{{minor}} and latest are skipped for pre-releases.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
 
       - name: Build and push
         uses: docker/build-push-action@1dc73863535b631f98b2378be8619f83b136f4a0 # v6.17.0
         with:
           context: .
-          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   chart:
-    needs: images
+    needs: image
     permissions:
-      contents: read
+      contents: write
       packages: write
     name: Chart
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -86,19 +78,20 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
 
+      # image.tag defaults to appVersion, so the version is all a release sets.
       - name: Package the chart
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          helm package charts/modelhub \
-            --version "${version}" \
-            --app-version "${version}" \
-            --destination dist
-
-      - name: Log in to the chart registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | \
-            helm registry login "${{ env.REGISTRY }}" \
-              --username "${{ github.actor }}" --password-stdin
+          version="${TAG#v}"
+          helm package charts/modelhub --version "${version}" --app-version "${version}" --destination dist
 
       - name: Push the chart
-        run: helm push "dist/modelhub-${GITHUB_REF_NAME#v}.tgz" "${CHART_REPOSITORY}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${GH_TOKEN}" | helm registry login "${REGISTRY}" --username "${{ github.actor }}" --password-stdin
+          helm push "dist/modelhub-${TAG#v}.tgz" "${CHART_REPOSITORY}"
+
+      - name: Attach the chart to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${TAG}" "dist/modelhub-${TAG#v}.tgz" --repo "${GITHUB_REPOSITORY}" --clobber

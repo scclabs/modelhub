@@ -1,0 +1,19 @@
+# Public model pool through csi-driver-nfs. Every namespace gets its own
+# volumeHandle; the share is the published/ directory.
+apiVersion: modelhub.scclabs.dev/v1alpha1
+kind: ClusterModelPool
+metadata:
+  name: public-nfs
+spec:
+  capacity: 200Ti
+  namespaceSelector:
+    matchLabels:
+      workspace.scclabs.dev/enabled: "true"
+  mountOptions: [vers=3, nconnect=16]
+  source:
+    csi:
+      driver: nfs.csi.k8s.io
+      volumeHandleTemplate: "modelhub-{pool}-{namespace}"
+      volumeAttributes:
+        server: 10.0.0.10
+        share: /allflash/modelhub/public/published
