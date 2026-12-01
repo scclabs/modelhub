@@ -1,19 +1,22 @@
 apiVersion: v2
 name: modelhub
-description: 基于 Harbor 与 OCI ModelPack 的 Kubernetes 模型注册、导出与 CAS 缓存分发算子
+description: >-
+  Kubernetes 公共模型注册与挂载算子：把全闪共享文件系统按 Namespace 投影为只读 Shadow PV/PVC，
+  并通过 Pod Annotation 按模型版本（含基座 + LoRA 组合）或整池注入只读挂载。
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
+kubeVersion: ">=1.30.0-0"
+keywords:
+  - model
+  - llm
+  - inference
+  - storage
+  - operator
 home: https://github.com/scclabs/modelhub
 sources:
   - https://github.com/scclabs/modelhub
-keywords:
-  - kubernetes
-  - operator
-  - harbor
-  - oci
-  - modelpack
-  - llm
-  - inference
+maintainers:
+  - name: scclabs
 annotations:
   org.opencontainers.image.source: https://github.com/scclabs/modelhub

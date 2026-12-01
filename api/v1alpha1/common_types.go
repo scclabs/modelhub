@@ -17,60 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"strings"
-
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
-
-const (
-	// PublicNamespace is the platform namespace hosting public base models.
-	PublicNamespace = "modelhub-public"
-	// PublicHarborProject is the Harbor project name mapped to PublicNamespace.
-	PublicHarborProject = "models-public"
-	// DefaultSystemNamespace is the namespace where ModelHub control plane runs.
-	DefaultSystemNamespace = "modelhub-system"
-
-	// LabelWorkspaceName identifies the Workspace v2 name on a Kubernetes Namespace or CR.
-	LabelWorkspaceName = "workspace.scclabs.dev/name"
-	// LabelWorkspaceProject is the legacy tenant project label on a Kubernetes Namespace or CR.
-	LabelWorkspaceProject = "workspace.scclabs.dev/project"
-	// LabelRepository indexes ModelArtifact by its parent ModelRepository name.
-	LabelRepository = "modelhub.scclabs.dev/repository"
-	// LabelArtifactType indexes ModelArtifact by artifact type.
-	LabelArtifactType = "modelhub.scclabs.dev/artifact-type"
-	// LabelStage indexes ModelArtifact by its lifecycle stage.
-	LabelStage = "modelhub.scclabs.dev/stage"
-	// LabelExportJob links an exporter Job to a ModelExport resource.
-	LabelExportJob = "modelhub.scclabs.dev/export"
-	// LabelCacheJob links a puller Job to a ModelCache resource.
-	LabelCacheJob = "modelhub.scclabs.dev/cache"
-	// LabelConsumerCache is placed on consumer Pods using a ModelCache.
-	LabelConsumerCache = "modelhub.scclabs.dev/cache-ref"
-	// LabelConsumerArtifact is placed on consumer Pods using a ModelArtifact.
-	LabelConsumerArtifact = "modelhub.scclabs.dev/artifact-ref"
-
-	// AnnotationAction triggers one-shot operational actions on resources ("warmup", "rotate-credentials").
-	AnnotationAction = "modelhub.scclabs.dev/action"
-	// ActionWarmup triggers immediate ModelCache creation/warmup for a ModelArtifact.
-	ActionWarmup = "warmup"
-	// ActionRotateCredentials triggers immediate Harbor Robot credential rotation on a ModelRepository.
-	ActionRotateCredentials = "rotate-credentials"
-
-	// FinalizerModelHub is the standard finalizer used for external Harbor / cache cleanup.
-	FinalizerModelHub = "modelhub.scclabs.dev/finalizer"
-)
-
-// WorkspaceTenantFromLabels returns the canonical workspace tenant label (`workspace.scclabs.dev/name`)
-// with fallback to the legacy `workspace.scclabs.dev/project` label.
-func WorkspaceTenantFromLabels(labels map[string]string) string {
-	if len(labels) == 0 {
-		return ""
-	}
-	if name := strings.TrimSpace(labels[LabelWorkspaceName]); name != "" {
-		return name
-	}
-	return strings.TrimSpace(labels[LabelWorkspaceProject])
-}
 
 // ModelCategory enumerates supported model domains.
 // +kubebuilder:validation:Enum=LLM;VLM;Embedding;Reranker;Audio;Custom
@@ -85,28 +33,6 @@ const (
 	CategoryCustom    ModelCategory = "Custom"
 )
 
-// RepositoryVisibility controls cross-namespace sharing policy.
-// +kubebuilder:validation:Enum=Private;WorkspaceShared;Public
-type RepositoryVisibility string
-
-const (
-	VisibilityPrivate         RepositoryVisibility = "Private"
-	VisibilityWorkspaceShared RepositoryVisibility = "WorkspaceShared"
-	VisibilityPublic          RepositoryVisibility = "Public"
-)
-
-// ArtifactStage defines the lifecycle promotion stage of a ModelArtifact.
-// +kubebuilder:validation:Enum=Staging;Verified;Production;Deprecated;Archived
-type ArtifactStage string
-
-const (
-	StageStaging    ArtifactStage = "Staging"
-	StageVerified   ArtifactStage = "Verified"
-	StageProduction ArtifactStage = "Production"
-	StageDeprecated ArtifactStage = "Deprecated"
-	StageArchived   ArtifactStage = "Archived"
-)
-
 // ArtifactType classifies whether the artifact is a full weight, LoRA adapter, or draft model.
 // +kubebuilder:validation:Enum=FullWeight;LoRAAdapter;DraftModel
 type ArtifactType string
@@ -117,8 +43,8 @@ const (
 	ArtifactTypeDraftModel  ArtifactType = "DraftModel"
 )
 
-// SourceType identifies the origin of a ModelArtifact or ModelExport.
-// +kubebuilder:validation:Enum=TrainTask;DevBox;HuggingFace;ModelScope;Quantization;ExternalOCI
+// SourceType identifies how a model version was produced.
+// +kubebuilder:validation:Enum=TrainTask;DevBox;HuggingFace;ModelScope;Quantization;Manual
 type SourceType string
 
 const (
@@ -127,22 +53,23 @@ const (
 	SourceTypeHuggingFace  SourceType = "HuggingFace"
 	SourceTypeModelScope   SourceType = "ModelScope"
 	SourceTypeQuantization SourceType = "Quantization"
-	SourceTypeExternalOCI  SourceType = "ExternalOCI"
+	SourceTypeManual       SourceType = "Manual"
 )
 
-// ModelArtifactReference points to a ModelArtifact (e.g. baseModelRef or parentArtifactRef).
-type ModelArtifactReference struct {
-	// Namespace of the referenced ModelArtifact. Defaults to the referencing object's namespace if empty.
-	// +optional
-	Namespace string `json:"namespace,omitempty"`
-
-	// Name of the referenced ModelArtifact.
+// ModelReference pins a ClusterModel version.
+type ModelReference struct {
+	// name of the ClusterModel.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +required
 	Name string `json:"name"`
 
-	// OCIDigest optionally pins the exact immutable manifest digest of the referenced artifact.
-	// +optional
-	OCIDigest string `json:"ociDigest,omitempty"`
+	// version of the ClusterModel. "current" is reserved and cannot be pinned.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:XValidation:rule="self != 'current'",message="'current' is reserved"
+	// +required
+	Version string `json:"version"`
 }
 
 // LoRASpec captures adapter rank, alpha, and target transformer modules.
@@ -160,7 +87,7 @@ type LoRASpec struct {
 	TargetModules []string `json:"targetModules,omitempty"`
 }
 
-// ServingProfile defines the runtime inference contract consumed by InferPilot / vLLM / SGLang.
+// ServingProfile defines the runtime inference contract consumed by infersvc (vLLM / SGLang).
 type ServingProfile struct {
 	// Architecture is the model architecture class (e.g. Qwen3ForCausalLM).
 	// +optional
@@ -224,7 +151,7 @@ type TrainTaskReference struct {
 	GlobalStep int64 `json:"globalStep,omitempty"`
 }
 
-// EvaluationRecord captures benchmark evaluation results attached to an artifact.
+// EvaluationRecord captures a benchmark result attached to a model version.
 type EvaluationRecord struct {
 	Benchmark   string       `json:"benchmark"`
 	Score       string       `json:"score"`
@@ -243,15 +170,17 @@ type LineageSpec struct {
 	// +optional
 	TrainTaskRef *TrainTaskReference `json:"trainTaskRef,omitempty"`
 
-	// ParentArtifactRef links to the parent model artifact (e.g. SFT checkpoint or base model).
+	// ParentModelRef links to the model version this one was derived from.
 	// +optional
-	ParentArtifactRef *ModelArtifactReference `json:"parentArtifactRef,omitempty"`
+	ParentModelRef *ModelReference `json:"parentModelRef,omitempty"`
 
-	// ExternalRevision captures the resolved upstream commit SHA or external OCI reference.
+	// ExternalRevision captures the resolved upstream repository and commit, e.g. Qwen/Qwen3-32B@<sha>.
 	// +optional
 	ExternalRevision string `json:"externalRevision,omitempty"`
 
 	// Evaluations stores benchmark evaluation scores used for promotion gates.
 	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
 	Evaluations []EvaluationRecord `json:"evaluations,omitempty"`
 }

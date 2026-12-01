@@ -1,43 +1,149 @@
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ include "modelhub.fullname" . }}-manager-role
-  labels:
-    {{- include "modelhub.labels" . | nindent 4 }}
-rules:
-  - apiGroups: [""]
-    resources: ["namespaces", "nodes", "persistentvolumeclaims", "pods", "secrets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
-  - apiGroups: [""]
-    resources: ["events"]
-    verbs: ["create", "patch"]
-  - apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["modelhub.scclabs.dev"]
-    resources: ["modelrepositories", "modelartifacts", "modelexports", "modelcaches"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["modelhub.scclabs.dev"]
-    resources: ["modelrepositories/status", "modelartifacts/status", "modelexports/status", "modelcaches/status"]
-    verbs: ["get", "update", "patch"]
-  - apiGroups: ["modelhub.scclabs.dev"]
-    resources: ["modelrepositories/finalizers", "modelartifacts/finalizers", "modelexports/finalizers", "modelcaches/finalizers"]
-    verbs: ["update"]
----
-apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "modelhub.fullname" . }}-manager-rolebinding
+  name: {{ include "modelhub.fullname" . }}-manager
   labels:
     {{- include "modelhub.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "modelhub.fullname" . }}-manager-role
+  name: {{ include "modelhub.fullname" . }}-manager
 subjects:
   - kind: ServiceAccount
-    name: {{ include "modelhub.fullname" . }}
+    name: {{ include "modelhub.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+---
+# Webhook configurations are cluster scoped. The built-in cert-controller
+# watches them and injects the caBundle into the two owned by this release.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "modelhub.fullname" . }}-webhook-config
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingwebhookconfigurations, validatingwebhookconfigurations]
+    verbs: [get, list, watch]
+  {{- if not .Values.webhook.certManager.enabled }}
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingwebhookconfigurations]
+    resourceNames: [{{ include "modelhub.mutatingName" . }}]
+    verbs: [update, patch]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingwebhookconfigurations]
+    resourceNames: [{{ include "modelhub.validatingName" . }}]
+    verbs: [update, patch]
+  {{- end }}
+  {{- if .Values.metrics.enabled }}
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "modelhub.fullname" . }}-webhook-config
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "modelhub.fullname" . }}-webhook-config
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "modelhub.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Leader election and the webhook certificate Secret live in the release namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "modelhub.fullname" . }}-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch]
+  {{- if not .Values.webhook.certManager.enabled }}
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ include "modelhub.certSecret" . }}]
+    verbs: [update, patch]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "modelhub.fullname" . }}-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "modelhub.fullname" . }}-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "modelhub.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Read-only access to the model catalog. Pools and models are cluster
+# scoped, so a namespaced RoleBinding to "view" does not grant it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "modelhub.fullname" . }}-model-viewer
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+    {{- if .Values.rbac.modelViewer.aggregateToWorkspaceMember }}
+    workspace.scclabs.dev/aggregate-to-member: view
+    {{- end }}
+rules:
+  - apiGroups: [modelhub.scclabs.dev]
+    resources: [clustermodelpools, clustermodels]
+    verbs: [get, list, watch]
+{{- if .Values.rbac.modelViewer.bindAuthenticated }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "modelhub.fullname" . }}-model-viewer
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "modelhub.fullname" . }}-model-viewer
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:authenticated
+{{- end }}
+---
+# For platform administrators and the console backend.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "modelhub.fullname" . }}-admin
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [modelhub.scclabs.dev]
+    resources: [clustermodelpools, clustermodels]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [modelhub.scclabs.dev]
+    resources: [clustermodelpools/status, clustermodels/status]
+    verbs: [get]

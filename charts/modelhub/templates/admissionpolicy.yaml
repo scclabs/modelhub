@@ -1,0 +1,55 @@
+{{- if .Values.admissionPolicy.enabled }}
+# Protects the shadow volumes the controller owns:
+#   - UPDATE/DELETE of PVs and PVCs labelled modelhub.scclabs.dev/managed=true
+#   - CREATE of PVCs named modelhub-pool-* (tenants must not squat the name)
+# Only the controller, kube-system controllers and exempt groups may do either.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "modelhub.fullname" . }}-protect-volumes
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [persistentvolumeclaims, persistentvolumes]
+  matchConditions:
+    - name: managed-or-reserved
+      expression: >-
+        request.operation == 'CREATE'
+        ? (request.resource.resource == 'persistentvolumeclaims' &&
+           has(object.metadata.name) && object.metadata.name.startsWith('modelhub-pool-'))
+        : (has(oldObject.metadata.labels) &&
+           'modelhub.scclabs.dev/managed' in oldObject.metadata.labels &&
+           oldObject.metadata.labels['modelhub.scclabs.dev/managed'] == 'true')
+  variables:
+    - name: user
+      expression: request.userInfo.username
+    - name: allowed
+      expression: >-
+        variables.user == {{ include "modelhub.serviceAccountUser" . | quote }} ||
+        variables.user.startsWith('system:serviceaccount:kube-system:') ||
+        variables.user == 'system:kube-controller-manager' ||
+        (has(request.userInfo.groups) &&
+         request.userInfo.groups.exists(g, g in {{ .Values.admissionPolicy.exemptGroups | default list | toJson }}))
+  validations:
+    - expression: variables.allowed
+      messageExpression: >-
+        'modelhub manages this ' + request.resource.resource +
+        '; only the modelhub controller may ' + request.operation.lowerAscii() + ' it'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "modelhub.fullname" . }}-protect-volumes
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "modelhub.fullname" . }}-protect-volumes
+  validationActions: [Deny]
+{{- end }}

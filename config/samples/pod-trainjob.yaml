@@ -1,0 +1,15 @@
+# trainjob: pin the base model version so a run is reproducible even when the
+# model's defaultVersion changes later. MODEL_QWEN3_32B_INSTRUCT_DIR=/models/base.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: train-worker-0
+  namespace: ws-demo
+  annotations:
+    modelhub.scclabs.dev/mounts: |
+      [{"name": "qwen3-32b-instruct", "version": "v1", "mountPath": "/models/base"}]
+spec:
+  containers:
+    - name: trainer
+      image: pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+      command: ["sh", "-c", "ls -la $MODEL_QWEN3_32B_INSTRUCT_DIR && sleep infinity"]

@@ -1,0 +1,353 @@
+/*
+Copyright 2026 Taizeng Wu.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+)
+
+const selLabel = "modelhub.test/enabled"
+
+var podSeq int
+
+func pool(name string) *modelhubv1alpha1.ClusterModelPool {
+	return &modelhubv1alpha1.ClusterModelPool{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: modelhubv1alpha1.ClusterModelPoolSpec{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{selLabel: "true"}},
+			Capacity:          resource.MustParse("10Ti"),
+			Source: modelhubv1alpha1.PoolVolumeSource{NFS: &modelhubv1alpha1.NFSPoolSource{
+				Server: "nfs.example", Path: "/public/published",
+			}},
+		},
+	}
+}
+
+func model(name, poolName string, versions ...modelhubv1alpha1.ModelVersion) *modelhubv1alpha1.ClusterModel {
+	return &modelhubv1alpha1.ClusterModel{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       modelhubv1alpha1.ClusterModelSpec{DisplayName: name, PoolRef: poolName, Versions: versions},
+	}
+}
+
+func ver(v string, s modelhubv1alpha1.ModelVersionState) modelhubv1alpha1.ModelVersion {
+	return modelhubv1alpha1.ModelVersion{Version: v, State: s}
+}
+
+func podWith(ns, mountsJSON string, containers ...string) *corev1.Pod {
+	podSeq++
+	if len(containers) == 0 {
+		containers = []string{"main"}
+	}
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: fmt.Sprintf("pod-%d", podSeq), Namespace: ns,
+	}}
+	if mountsJSON != "" {
+		p.Annotations = map[string]string{modelhubv1alpha1.AnnotationMounts: mountsJSON}
+	}
+	for _, c := range containers {
+		p.Spec.Containers = append(p.Spec.Containers, corev1.Container{Name: c, Image: "busybox"})
+	}
+	return p
+}
+
+type warningRecorder struct{ messages []string }
+
+func (w *warningRecorder) HandleWarningHeader(_ int, _ string, text string) {
+	w.messages = append(w.messages, text)
+}
+
+func envOf(c corev1.Container) map[string]string {
+	m := map[string]string{}
+	for _, e := range c.Env {
+		m[e.Name] = e.Value
+	}
+	return m
+}
+
+var _ = Describe("Pod mutator", Ordered, func() {
+	const tenant = "ws-tenant"
+	const outsider = "ws-outsider"
+
+	BeforeAll(func() {
+		Expect(k8sClient.Create(ctx, pool("pub"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, pool("pub2"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, model("qwen3-8b", "pub",
+			ver("v1", modelhubv1alpha1.VersionStateReady),
+			ver("v0", modelhubv1alpha1.VersionStateDeprecated),
+			ver("v2", modelhubv1alpha1.VersionStatePreparing)))).To(Succeed())
+		m := model("bge-m3", "pub", ver("2026Q4", modelhubv1alpha1.VersionStateReady))
+		m.Spec.DefaultVersion = "2026Q4"
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		Expect(k8sClient.Create(ctx, model("qwen3-32b", "pub",
+			ver("v1", modelhubv1alpha1.VersionStateReady),
+			ver("v2", modelhubv1alpha1.VersionStateReady)))).To(Succeed())
+		lora := model("fin-lora", "pub", modelhubv1alpha1.ModelVersion{
+			Version: "r32-v1", State: modelhubv1alpha1.VersionStateReady,
+			Digest:              "sha256:" + strings.Repeat("a", 64),
+			UnsafeSerialization: true,
+		})
+		lora.Spec.ArtifactType = modelhubv1alpha1.ArtifactTypeLoRAAdapter
+		lora.Spec.BaseModelRef = &modelhubv1alpha1.ModelReference{Name: "qwen3-32b", Version: "v1"}
+		Expect(k8sClient.Create(ctx, lora)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: tenant, Labels: map[string]string{selLabel: "true"}}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: outsider}})).To(Succeed())
+	})
+
+	It("leaves pods without the annotation alone", func() {
+		p := podWith(tenant, "")
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Expect(p.Spec.Volumes).To(BeEmpty())
+		Expect(p.Annotations).NotTo(HaveKey(modelhubv1alpha1.AnnotationInjected))
+	})
+
+	It("merges models of one pool into a single read-only volume", func() {
+		p := podWith(tenant, `[
+			{"name":"qwen3-8b","version":"v1","mountPath":"/models/qwen"},
+			{"name":"bge-m3","mountPath":"/models/bge"}
+		]`, "trainer", "sidecar")
+		p.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "busybox"}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+
+		Expect(p.Spec.Volumes).To(HaveLen(1))
+		v := p.Spec.Volumes[0]
+		Expect(v.Name).To(Equal("modelhub-pool-pub"))
+		Expect(v.PersistentVolumeClaim.ClaimName).To(Equal("modelhub-pool-pub"))
+		Expect(v.PersistentVolumeClaim.ReadOnly).To(BeTrue())
+
+		for _, c := range p.Spec.Containers {
+			Expect(c.VolumeMounts).To(ConsistOf(
+				corev1.VolumeMount{Name: "modelhub-pool-pub", MountPath: "/models/qwen", SubPath: "qwen3-8b/v1", ReadOnly: true},
+				corev1.VolumeMount{Name: "modelhub-pool-pub", MountPath: "/models/bge", SubPath: "bge-m3/2026Q4", ReadOnly: true},
+			))
+			Expect(envOf(c)).To(Equal(map[string]string{
+				"MODEL_QWEN3_8B_DIR": "/models/qwen",
+				"MODEL_BGE_M3_DIR":   "/models/bge",
+			}))
+		}
+		Expect(p.Spec.InitContainers[0].VolumeMounts).To(BeEmpty())
+
+		Expect(p.Annotations[modelhubv1alpha1.AnnotationInjected]).To(Equal("true"))
+		var resolved []modelhubv1alpha1.ResolvedMount
+		Expect(json.Unmarshal([]byte(p.Annotations[modelhubv1alpha1.AnnotationResolved]), &resolved)).To(Succeed())
+		Expect(resolved).To(HaveLen(2))
+		Expect(resolved[1].Version).To(Equal("2026Q4"))
+	})
+
+	It("mounts a LoRA adapter next to its pinned base model", func() {
+		p := podWith(tenant, `[
+			{"name":"qwen3-32b","version":"v1","mountPath":"/models/base"},
+			{"name":"fin-lora","version":"r32-v1","mountPath":"/models/lora"}
+		]`)
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Expect(p.Spec.Volumes).To(HaveLen(1))
+		Expect(envOf(p.Spec.Containers[0])).To(Equal(map[string]string{
+			"MODEL_QWEN3_32B_DIR": "/models/base",
+			"MODEL_FIN_LORA_DIR":  "/models/lora",
+		}))
+		var resolved []modelhubv1alpha1.ResolvedMount
+		Expect(json.Unmarshal([]byte(p.Annotations[modelhubv1alpha1.AnnotationResolved]), &resolved)).To(Succeed())
+		Expect(resolved[0].ArtifactType).To(Equal("FullWeight"))
+		Expect(resolved[1].ArtifactType).To(Equal("LoRAAdapter"))
+		Expect(resolved[1].Digest).To(HavePrefix("sha256:"))
+	})
+
+	It("warns about unsafe weights and an unmounted base model", func() {
+		rec := &warningRecorder{}
+		wcfg := rest.CopyConfig(cfg)
+		wcfg.WarningHandler = rec
+		c, err := client.New(wcfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		p := podWith(tenant, `[{"name":"fin-lora","version":"r32-v1","mountPath":"/models/lora"}]`)
+		Expect(c.Create(ctx, p)).To(Succeed())
+		Expect(p.Spec.Volumes).To(HaveLen(1))
+		Expect(rec.messages).To(ContainElements(
+			ContainSubstring("pickle weights"),
+			ContainSubstring("qwen3-32b/v1, which is not mounted"),
+		))
+	})
+
+	It("mounts a whole pool without a subPath", func() {
+		p := podWith(tenant, `[{"pool":"pub","mountPath":"/models"}]`)
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Expect(p.Spec.Containers[0].VolumeMounts).To(ConsistOf(
+			corev1.VolumeMount{Name: "modelhub-pool-pub", MountPath: "/models", ReadOnly: true}))
+		Expect(envOf(p.Spec.Containers[0])).To(HaveKeyWithValue("MODELHUB_POOL_PUB_DIR", "/models"))
+	})
+
+	It("mounts every available pool for the wildcard", func() {
+		p := podWith(tenant, `[{"pool":"*","mountPath":"/models","containerNames":["dev"]}]`, "dev", "other")
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Expect(p.Spec.Volumes).To(HaveLen(2))
+		Expect(p.Spec.Containers[0].VolumeMounts).To(ConsistOf(
+			corev1.VolumeMount{Name: "modelhub-pool-pub", MountPath: "/models/pub", ReadOnly: true},
+			corev1.VolumeMount{Name: "modelhub-pool-pub2", MountPath: "/models/pub2", ReadOnly: true}))
+		Expect(envOf(p.Spec.Containers[0])).To(HaveKeyWithValue("MODELHUB_MODELS_DIR", "/models"))
+		Expect(p.Spec.Containers[1].VolumeMounts).To(BeEmpty())
+	})
+
+	It("injects listed init containers and keeps user env", func() {
+		p := podWith(tenant, `[{"name":"qwen3-8b","version":"v0","mountPath":"/d","containerNames":["init"]}]`)
+		p.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "busybox",
+			Env: []corev1.EnvVar{{Name: "MODEL_QWEN3_8B_DIR", Value: "/custom"}}}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Expect(p.Spec.InitContainers[0].VolumeMounts).To(HaveLen(1))
+		Expect(envOf(p.Spec.InitContainers[0])).To(HaveKeyWithValue("MODEL_QWEN3_8B_DIR", "/custom"))
+		Expect(p.Spec.Containers[0].VolumeMounts).To(BeEmpty())
+	})
+
+	DescribeTable("rejects invalid requests",
+		func(ns, mountsJSON, msg string, mutate func(*corev1.Pod)) {
+			p := podWith(ns, mountsJSON)
+			if mutate != nil {
+				mutate(p)
+			}
+			err := k8sClient.Create(ctx, p)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(msg))
+		},
+		Entry("lora on a different base version", tenant,
+			`[{"name":"qwen3-32b","version":"v2","mountPath":"/b"},{"name":"fin-lora","version":"r32-v1","mountPath":"/l"}]`,
+			`requires base model qwen3-32b version "v1"`, nil),
+		Entry("preparing version", tenant, `[{"name":"qwen3-8b","version":"v2","mountPath":"/d"}]`, "is Preparing", nil),
+		Entry("missing model", tenant, `[{"name":"nope","mountPath":"/d"}]`, `ClusterModel "nope" not found`, nil),
+		Entry("missing version", tenant, `[{"name":"qwen3-8b","version":"v9","mountPath":"/d"}]`, "has no version", nil),
+		Entry("no default version", tenant, `[{"name":"qwen3-8b","mountPath":"/d"}]`, "no defaultVersion", nil),
+		Entry("unselected namespace", outsider, `[{"name":"bge-m3","mountPath":"/d"}]`, "not available in namespace", nil),
+		Entry("wildcard without pools", outsider, `[{"pool":"*","mountPath":"/d"}]`, "no ClusterModelPool is available", nil),
+		Entry("system path", tenant, `[{"pool":"pub","mountPath":"/etc"}]`, "system directory", nil),
+		Entry("nested mounts", tenant, `[{"pool":"pub","mountPath":"/d"},{"name":"bge-m3","mountPath":"/d/bge"}]`, "overlaps", nil),
+		Entry("duplicate model", tenant, `[{"name":"bge-m3","mountPath":"/a"},{"name":"bge-m3","mountPath":"/b"}]`, "more than once", nil),
+		Entry("bad json", tenant, `{"name":"x"}`, "JSON array", nil),
+		Entry("unknown container", tenant, `[{"pool":"pub","mountPath":"/d","containerNames":["ghost"]}]`, `"ghost" not found`, nil),
+		Entry("existing mount overlap", tenant, `[{"pool":"pub","mountPath":"/data"}]`, "overlaps", func(p *corev1.Pod) {
+			p.Spec.Volumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "scratch", MountPath: "/data/tmp"}}
+		}),
+		Entry("conflicting volume name", tenant, `[{"pool":"pub","mountPath":"/data"}]`, "already has a volume", func(p *corev1.Pod) {
+			p.Spec.Volumes = []corev1.Volume{{Name: "modelhub-pool-pub", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+		}),
+	)
+})
+
+var _ = Describe("CRD validating webhooks", func() {
+	It("rejects tenant-managed pools for now", func() {
+		p := pool("tenant-pool")
+		p.Spec.Purpose = modelhubv1alpha1.PoolPurposeTenantManaged
+		err := k8sClient.Create(ctx, p)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not supported yet"))
+	})
+
+	It("rejects unknown volume handle placeholders", func() {
+		p := pool("bad-template")
+		p.Spec.Source = modelhubv1alpha1.PoolVolumeSource{CSI: &modelhubv1alpha1.CSIPoolSource{
+			Driver: "x.csi", VolumeHandleTemplate: "{namespace}-{cluster}",
+		}}
+		err := k8sClient.Create(ctx, p)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("only {pool} and {namespace}"))
+	})
+
+	It("requires an existing pool", func() {
+		err := k8sClient.Create(ctx, model("orphan", "missing-pool", ver("v1", modelhubv1alpha1.VersionStateReady)))
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring(`"missing-pool" not found`))
+	})
+
+	It("validates base model references", func() {
+		// Own fixtures: Ginkgo randomizes top-level containers, so the Pod
+		// mutator's pool and models may not exist yet.
+		p := pool("ref-pool")
+		p.Spec.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"none": "none"}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Expect(k8sClient.Create(ctx, model("ref-base", "ref-pool",
+			ver("v1", modelhubv1alpha1.VersionStateReady)))).To(Succeed())
+		refLora := model("ref-lora", "ref-pool", ver("r1", modelhubv1alpha1.VersionStateReady))
+		refLora.Spec.ArtifactType = modelhubv1alpha1.ArtifactTypeLoRAAdapter
+		refLora.Spec.BaseModelRef = &modelhubv1alpha1.ModelReference{Name: "ref-base", Version: "v1"}
+		Expect(k8sClient.Create(ctx, refLora)).To(Succeed())
+
+		err := k8sClient.Create(ctx, func() *modelhubv1alpha1.ClusterModel {
+			m := model("lora-missing-base", "ref-pool", ver("v1", modelhubv1alpha1.VersionStatePreparing))
+			m.Spec.ArtifactType = modelhubv1alpha1.ArtifactTypeLoRAAdapter
+			m.Spec.BaseModelRef = &modelhubv1alpha1.ModelReference{Name: "nope", Version: "v1"}
+			return m
+		}())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring(`ClusterModel "nope" not found`))
+
+		err = k8sClient.Create(ctx, func() *modelhubv1alpha1.ClusterModel {
+			m := model("draft-on-lora", "ref-pool", ver("v1", modelhubv1alpha1.VersionStatePreparing))
+			m.Spec.ArtifactType = modelhubv1alpha1.ArtifactTypeDraftModel
+			m.Spec.BaseModelRef = &modelhubv1alpha1.ModelReference{Name: "ref-lora", Version: "r1"}
+			return m
+		}())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not FullWeight"))
+
+		err = k8sClient.Create(ctx, func() *modelhubv1alpha1.ClusterModel {
+			m := model("lora-bad-version", "ref-pool", ver("v1", modelhubv1alpha1.VersionStatePreparing))
+			m.Spec.ArtifactType = modelhubv1alpha1.ArtifactTypeLoRAAdapter
+			m.Spec.BaseModelRef = &modelhubv1alpha1.ModelReference{Name: "ref-base", Version: "v9"}
+			return m
+		}())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring(`has no version "v9"`))
+	})
+
+	It("protects published versions", func() {
+		p3 := pool("pub3")
+		// Select no tenant so the wildcard spec does not see this pool.
+		p3.Spec.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"none": "none"}}
+		Expect(k8sClient.Create(ctx, p3)).To(Succeed())
+		d := model("immutable", "pub3", ver("v1", modelhubv1alpha1.VersionStateReady), ver("v2", modelhubv1alpha1.VersionStatePreparing))
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+
+		cur := &modelhubv1alpha1.ClusterModel{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), cur)).To(Succeed())
+		cur.Spec.Versions = cur.Spec.Versions[1:]
+		err := k8sClient.Update(ctx, cur)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("cannot be removed"))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), cur)).To(Succeed())
+		cur.Spec.Versions[0].State = modelhubv1alpha1.VersionStatePreparing
+		err = k8sClient.Update(ctx, cur)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("cannot go back to Preparing"))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), cur)).To(Succeed())
+		cur.Spec.Versions[0].State = modelhubv1alpha1.VersionStateDeprecated
+		cur.Spec.Versions = cur.Spec.Versions[:1]
+		Expect(k8sClient.Update(ctx, cur)).To(Succeed())
+	})
+})

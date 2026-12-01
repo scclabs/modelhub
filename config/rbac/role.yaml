@@ -8,28 +8,15 @@ rules:
   - ""
   resources:
   - namespaces
-  - secrets
   verbs:
-  - create
   - get
   - list
-  - patch
-  - update
   - watch
 - apiGroups:
   - ""
   resources:
-  - nodes
   - persistentvolumeclaims
-  - pods
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - batch
-  resources:
-  - jobs
+  - persistentvolumes
   verbs:
   - create
   - delete
@@ -39,15 +26,17 @@ rules:
   - update
   - watch
 - apiGroups:
-  - modelhub.scclabs.dev
+  - events.k8s.io
   resources:
-  - modelartifacts
-  - modelcaches
-  - modelexports
-  - modelrepositories
+  - events
   verbs:
   - create
-  - delete
+  - patch
+- apiGroups:
+  - modelhub.scclabs.dev
+  resources:
+  - clustermodelpools
+  verbs:
   - get
   - list
   - patch
@@ -56,20 +45,23 @@ rules:
 - apiGroups:
   - modelhub.scclabs.dev
   resources:
-  - modelartifacts/finalizers
-  - modelcaches/finalizers
-  - modelexports/finalizers
-  - modelrepositories/finalizers
+  - clustermodelpools/finalizers
   verbs:
   - update
 - apiGroups:
   - modelhub.scclabs.dev
   resources:
-  - modelartifacts/status
-  - modelcaches/status
-  - modelexports/status
-  - modelrepositories/status
+  - clustermodelpools/status
+  - clustermodels/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - modelhub.scclabs.dev
+  resources:
+  - clustermodels
+  verbs:
+  - get
+  - list
+  - watch

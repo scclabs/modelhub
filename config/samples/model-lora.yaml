@@ -1,0 +1,25 @@
+# A LoRA adapter pinned to one version of its base model. The Pod webhook
+# refuses pods that mount this adapter next to a different base version.
+apiVersion: modelhub.scclabs.dev/v1alpha1
+kind: ClusterModel
+metadata:
+  name: finance-qwen3-lora
+spec:
+  displayName: 金融投研助手 Qwen3-32B LoRA
+  category: LLM
+  poolRef: public-models
+  artifactType: LoRAAdapter
+  baseModelRef:
+    name: qwen3-32b-instruct
+    version: v1
+  defaultVersion: r32-v1
+  versions:
+    - version: r32-v1
+      state: Ready
+      size: 512.0MiB
+      fileCount: 2
+      shardCount: 1
+      loraSpec:
+        rank: 32
+        alpha: 64
+        targetModules: [q_proj, k_proj, v_proj, o_proj]

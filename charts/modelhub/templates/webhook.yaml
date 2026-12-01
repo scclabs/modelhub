@@ -1,0 +1,130 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "modelhub.webhookService" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "modelhub.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: webhook
+      protocol: TCP
+{{- if not .Values.webhook.certManager.enabled }}
+---
+# Populated and rotated by the built-in cert-controller.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "modelhub.certSecret" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+type: Opaque
+{{- else }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "modelhub.fullname" . }}-selfsigned
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "modelhub.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "modelhub.certSecret" . }}
+  dnsNames:
+    - {{ include "modelhub.webhookService" . }}.{{ .Release.Namespace }}.svc
+    - {{ include "modelhub.webhookService" . }}.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: {{ include "modelhub.fullname" . }}-selfsigned
+{{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ include "modelhub.mutatingName" . }}
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+  {{- include "modelhub.caInjection" . | nindent 2 }}
+webhooks:
+  - name: pod-mutator.modelhub.scclabs.dev
+    admissionReviewVersions: [v1]
+    clientConfig:
+      service:
+        name: {{ include "modelhub.webhookService" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /mutate--v1-pod
+    rules:
+      - operations: [CREATE]
+        apiGroups: [""]
+        apiVersions: [v1]
+        resources: [pods]
+    # Only pods asking for models reach the webhook, so failurePolicy Fail
+    # never blocks unrelated workloads.
+    matchConditions:
+      - name: has-mounts-annotation
+        expression: >-
+          has(object.metadata.annotations) &&
+          'modelhub.scclabs.dev/mounts' in object.metadata.annotations
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: {{ include "modelhub.excludedNamespaces" . }}
+    failurePolicy: Fail
+    sideEffects: None
+    timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+    reinvocationPolicy: Never
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ include "modelhub.validatingName" . }}
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+  {{- include "modelhub.caInjection" . | nindent 2 }}
+webhooks:
+  - name: vclustermodelpool-v1alpha1.modelhub.scclabs.dev
+    admissionReviewVersions: [v1]
+    clientConfig:
+      service:
+        name: {{ include "modelhub.webhookService" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-modelhub-scclabs-dev-v1alpha1-clustermodelpool
+    rules:
+      - operations: [CREATE, UPDATE]
+        apiGroups: [modelhub.scclabs.dev]
+        apiVersions: [v1alpha1]
+        resources: [clustermodelpools]
+    failurePolicy: Fail
+    sideEffects: None
+    timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+  - name: vclustermodel-v1alpha1.modelhub.scclabs.dev
+    admissionReviewVersions: [v1]
+    clientConfig:
+      service:
+        name: {{ include "modelhub.webhookService" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-modelhub-scclabs-dev-v1alpha1-clustermodel
+    rules:
+      - operations: [CREATE, UPDATE]
+        apiGroups: [modelhub.scclabs.dev]
+        apiVersions: [v1alpha1]
+        resources: [clustermodels]
+    failurePolicy: Fail
+    sideEffects: None
+    timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}

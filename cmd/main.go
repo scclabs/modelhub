@@ -17,35 +17,36 @@ limitations under the License.
 package main
 
 import (
-	"context"
 	"crypto/tls"
-	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"os"
-	"time"
+	"strings"
 
-	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
-	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"github.com/open-policy-agent/cert-controller/pkg/rotator"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	modeldockv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 	"github.com/scclabs/modelhub/internal/controller"
-	"github.com/scclabs/modelhub/internal/harborwebhook"
-	"github.com/scclabs/modelhub/internal/ui"
+	"github.com/scclabs/modelhub/internal/selection"
+	webhookv1 "github.com/scclabs/modelhub/internal/webhook/v1"
 	webhookv1alpha1 "github.com/scclabs/modelhub/internal/webhook/v1alpha1"
-	"github.com/scclabs/modelhub/pkg/harbor"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -56,243 +57,189 @@ var (
 
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-	utilruntime.Must(modeldockv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(modelhubv1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
-// nolint:gocyclo
+type options struct {
+	metricsAddr, probeAddr           string
+	webhookCertPath                  string
+	webhookPort                      int
+	enableLeaderElection             bool
+	secureMetrics, enableHTTP2       bool
+	excludedNamespaces               string
+	certRotation                     bool
+	certSecret, certServiceName      string
+	mutatingWebhook, validatingHooks string
+}
+
 func main() {
-	var metricsAddr string
-	var metricsCertPath, metricsCertName, metricsCertKey string
-	var webhookCertPath, webhookCertName, webhookCertKey string
-	var webhookPort int
-	var enableLeaderElection bool
-	var probeAddr string
-	var secureMetrics bool
-	var enableHTTP2 bool
-	var systemNamespace string
-	var exporterImage string
-	var pullerImage string
-	var defaultCASPVC string
-	var dragonflyProxyURL string
-	var harborWebhookAddr string
-	var harborWebhookSecret string
-	var uiAddr string
-	var uiRequireBearerToken bool
-	var tlsOpts []func(*tls.Config)
-
-	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
-		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
-	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
-	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
-		"Enable leader election for controller manager.")
-	flag.BoolVar(&secureMetrics, "metrics-secure", true,
-		"If set, the metrics endpoint is served securely via HTTPS.")
-	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
-	flag.StringVar(&webhookCertName, "webhook-cert-name", "tls.crt", "The name of the webhook certificate file.")
-	flag.StringVar(&webhookCertKey, "webhook-cert-key", "tls.key", "The name of the webhook key file.")
-	flag.IntVar(&webhookPort, "webhook-port", 9443, "Port the webhook server listens on. Set -1 to disable.")
-	flag.StringVar(&metricsCertPath, "metrics-cert-path", "",
-		"The directory that contains the metrics server certificate.")
-	flag.StringVar(&metricsCertName, "metrics-cert-name", "tls.crt", "The name of the metrics server certificate file.")
-	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
-	flag.BoolVar(&enableHTTP2, "enable-http2", false, "If set, HTTP/2 will be enabled for metrics and webhook servers.")
-	flag.StringVar(&systemNamespace, "system-namespace", modeldockv1alpha1.DefaultSystemNamespace,
-		"Namespace holding Harbor instance secrets.")
-	flag.StringVar(&exporterImage, "exporter-image", "ghcr.io/scclabs/modelhub-exporter:latest",
-		"Container image for modelhub-exporter Jobs.")
-	flag.StringVar(&pullerImage, "puller-image", "ghcr.io/scclabs/modelhub-puller:latest",
-		"Container image for modelhub-puller Jobs.")
-	flag.StringVar(&defaultCASPVC, "default-cas-pvc", "modelhub-cas-shared",
-		"Default RWX PVC for SharedFilesystem ModelCache.")
-	flag.StringVar(&dragonflyProxyURL, "dragonfly-proxy-url", "",
-		"Optional Dragonfly P2P HTTP proxy URL for ModelCache pulls.")
-	flag.StringVar(&harborWebhookAddr, "harbor-webhook-bind-address", ":8090",
-		"Bind address for Harbor event webhook receiver (0 to disable).")
-	flag.StringVar(&harborWebhookSecret, "harbor-webhook-secret", os.Getenv("MODELHUB_HARBOR_WEBHOOK_SECRET"),
-		"Optional shared Bearer secret for Harbor webhooks.")
-	flag.StringVar(&uiAddr, "ui-bind-address", ":8091",
-		"Bind address for read-only embedded ModelHub Catalog UI (0 to disable).")
-	flag.BoolVar(&uiRequireBearerToken, "ui-require-bearer-token", false,
-		"Require caller K8s Bearer token for /api/v1/catalog.")
-
-	opts := zap.Options{Development: true}
-	opts.BindFlags(flag.CommandLine)
+	var o options
+	flag.StringVar(&o.metricsAddr, "metrics-bind-address", "0",
+		"The address the metrics endpoint binds to. Use :8443 for HTTPS or :8080 for HTTP, or 0 to disable.")
+	flag.StringVar(&o.probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	flag.BoolVar(&o.enableLeaderElection, "leader-elect", false, "Enable leader election for the controllers.")
+	flag.BoolVar(&o.secureMetrics, "metrics-secure", true, "Serve metrics over HTTPS with authn/authz.")
+	flag.BoolVar(&o.enableHTTP2, "enable-http2", false, "Enable HTTP/2 for the metrics and webhook servers.")
+	flag.StringVar(&o.webhookCertPath, "webhook-cert-path", "/tmp/k8s-webhook-server/serving-certs",
+		"Directory holding the webhook tls.crt and tls.key.")
+	flag.IntVar(&o.webhookPort, "webhook-port", 9443, "Port the webhook server listens on.")
+	flag.StringVar(&o.excludedNamespaces, "excluded-namespaces", "kube-system,kube-public,kube-node-lease",
+		"Comma separated namespaces that pools are never projected into.")
+	flag.BoolVar(&o.certRotation, "cert-rotation", true,
+		"Generate and rotate the webhook certificate and inject caBundle (disable when using cert-manager).")
+	flag.StringVar(&o.certSecret, "cert-secret", "modelhub-webhook-cert", "Secret holding the rotated certificate.")
+	flag.StringVar(&o.certServiceName, "cert-service-name", "modelhub-webhook", "Service fronting the webhook.")
+	flag.StringVar(&o.mutatingWebhook, "mutating-webhook-configuration", "modelhub-mutating",
+		"MutatingWebhookConfiguration to inject the CA into.")
+	flag.StringVar(&o.validatingHooks, "validating-webhook-configuration", "modelhub-validating",
+		"ValidatingWebhookConfiguration to inject the CA into.")
+	zapOpts := zap.Options{}
+	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
-
-	disableHTTP2 := func(c *tls.Config) {
-		setupLog.Info("Disabling HTTP/2")
-		c.NextProtos = []string{"http/1.1"}
-	}
-	if !enableHTTP2 {
-		tlsOpts = append(tlsOpts, disableHTTP2)
-	}
-
-	webhookServerOptions := webhook.Options{
-		TLSOpts: tlsOpts,
-		Port:    webhookPort,
-	}
-	if len(webhookCertPath) > 0 {
-		webhookServerOptions.CertDir = webhookCertPath
-		webhookServerOptions.CertName = webhookCertName
-		webhookServerOptions.KeyName = webhookCertKey
-	}
-	webhookServer := webhook.NewServer(webhookServerOptions)
-
-	metricsServerOptions := metricsserver.Options{
-		BindAddress:   metricsAddr,
-		SecureServing: secureMetrics,
-		TLSOpts:       tlsOpts,
-	}
-	if secureMetrics {
-		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
-	}
-	if len(metricsCertPath) > 0 {
-		metricsServerOptions.CertDir = metricsCertPath
-		metricsServerOptions.CertName = metricsCertName
-		metricsServerOptions.KeyName = metricsCertKey
-	}
-
-	restCfg := ctrl.GetConfigOrDie()
-	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
-		Scheme:                 scheme,
-		Metrics:                metricsServerOptions,
-		WebhookServer:          webhookServer,
-		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "modelhub.scclabs.dev",
-	})
-	if err != nil {
-		setupLog.Error(err, "Failed to start manager")
-		os.Exit(1)
-	}
-
-	opCfg := controller.OperatorConfig{
-		SystemNamespace:   systemNamespace,
-		ExporterImage:     exporterImage,
-		PullerImage:       pullerImage,
-		DefaultCASPVC:     defaultCASPVC,
-		DragonflyProxyURL: dragonflyProxyURL,
-		HarborResolver: &harbor.Resolver{
-			Client:          mgr.GetAPIReader(),
-			SystemNamespace: systemNamespace,
-		},
-	}
-
-	if err := (&controller.ModelRepositoryReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		Config: opCfg,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "modelrepository")
-		os.Exit(1)
-	}
-	if err := (&controller.ModelArtifactReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		Config: opCfg,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "modelartifact")
-		os.Exit(1)
-	}
-	if err := (&controller.ModelExportReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		Config: opCfg,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "modelexport")
-		os.Exit(1)
-	}
-	if err := (&controller.ModelCacheReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		Config: opCfg,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "modelcache")
-		os.Exit(1)
-	}
-
-	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupModelRepositoryWebhookWithManager(mgr); err != nil {
-			setupLog.Error(err, "Failed to create webhook", "webhook", "ModelRepository")
-			os.Exit(1)
-		}
-		if err := webhookv1alpha1.SetupModelArtifactWebhookWithManager(mgr); err != nil {
-			setupLog.Error(err, "Failed to create webhook", "webhook", "ModelArtifact")
-			os.Exit(1)
-		}
-		if err := webhookv1alpha1.SetupModelExportWebhookWithManager(mgr); err != nil {
-			setupLog.Error(err, "Failed to create webhook", "webhook", "ModelExport")
-			os.Exit(1)
-		}
-	}
-	// +kubebuilder:scaffold:builder
-
-	if harborWebhookAddr != "" && harborWebhookAddr != "0" {
-		mux := http.NewServeMux()
-		mux.Handle("/webhooks/harbor", &harborwebhook.Handler{
-			Client:       mgr.GetClient(),
-			SharedSecret: harborWebhookSecret,
-		})
-		if err := addHTTPServerRunnable(mgr, "harbor-webhook", harborWebhookAddr, mux); err != nil {
-			setupLog.Error(err, "Failed to register harbor webhook server")
-			os.Exit(1)
-		}
-	}
-
-	if uiAddr != "" && uiAddr != "0" {
-		uiSrv := &ui.Server{
-			FallbackReader:     mgr.GetClient(),
-			RestConfig:         restCfg,
-			Scheme:             mgr.GetScheme(),
-			RequireBearerToken: uiRequireBearerToken,
-		}
-		if err := addHTTPServerRunnable(mgr, "catalog-ui", uiAddr, uiSrv.Handler()); err != nil {
-			setupLog.Error(err, "Failed to register catalog UI server")
-			os.Exit(1)
-		}
-	}
-
-	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		setupLog.Error(err, "Failed to set up health check")
-		os.Exit(1)
-	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
-		setupLog.Error(err, "Failed to set up ready check")
-		os.Exit(1)
-	}
-
-	setupLog.Info("Starting manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
-		setupLog.Error(err, "Failed to run manager")
+	if err := run(o); err != nil {
+		setupLog.Error(err, "Manager exited with error")
 		os.Exit(1)
 	}
 }
 
-func addHTTPServerRunnable(mgr ctrl.Manager, name, addr string, handler http.Handler) error {
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
+func run(o options) error {
+	var tlsOpts []func(*tls.Config)
+	if !o.enableHTTP2 {
+		tlsOpts = append(tlsOpts, func(c *tls.Config) { c.NextProtos = []string{"http/1.1"} })
 	}
-	return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		errCh := make(chan error, 1)
-		go func() {
-			setupLog.Info("Starting HTTP server", "name", name, "addr", addr)
-			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				errCh <- err
-			}
-			close(errCh)
-		}()
-		select {
-		case <-ctx.Done():
-			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			return srv.Shutdown(shutCtx)
-		case err := <-errCh:
-			return err
+	excluded := selection.NewExcluded(splitList(o.excludedNamespaces))
+	webhooksEnabled := os.Getenv("ENABLE_WEBHOOKS") != "false"
+
+	metricsOpts := metricsserver.Options{BindAddress: o.metricsAddr, SecureServing: o.secureMetrics, TLSOpts: tlsOpts}
+	if o.secureMetrics {
+		metricsOpts.FilterProvider = filters.WithAuthenticationAndAuthorization
+	}
+
+	managed := labels.SelectorFromSet(labels.Set{modelhubv1alpha1.LabelManaged: modelhubv1alpha1.LabelManagedValue})
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Scheme:  scheme,
+		Metrics: metricsOpts,
+		WebhookServer: webhook.NewServer(webhook.Options{
+			Port: o.webhookPort, CertDir: o.webhookCertPath, TLSOpts: tlsOpts,
+		}),
+		HealthProbeBindAddress: o.probeAddr,
+		LeaderElection:         o.enableLeaderElection,
+		LeaderElectionID:       "modelhub.scclabs.dev",
+		// Only modelhub's own volumes are cached; the cluster may hold many more.
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.PersistentVolume{}:      {Label: managed},
+			&corev1.PersistentVolumeClaim{}: {Label: managed},
+		}},
+	})
+	if err != nil {
+		return fmt.Errorf("create manager: %w", err)
+	}
+
+	ctx := ctrl.SetupSignalHandler()
+	if err := controller.IndexFields(ctx, mgr); err != nil {
+		return fmt.Errorf("index poolRef: %w", err)
+	}
+	if err := (&controller.ClusterModelPoolReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorder("modelhub-controller"),
+		Excluded:  excluded,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setup clustermodelpool controller: %w", err)
+	}
+	if err := (&controller.ClusterModelReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setup clustermodel controller: %w", err)
+	}
+
+	certsReady := make(chan struct{})
+	if webhooksEnabled && o.certRotation {
+		ns := os.Getenv("POD_NAMESPACE")
+		if ns == "" {
+			return fmt.Errorf("POD_NAMESPACE must be set when --cert-rotation is enabled")
 		}
-	}))
+		if err := rotator.AddRotator(mgr, &rotator.CertRotator{
+			SecretKey:      types.NamespacedName{Namespace: ns, Name: o.certSecret},
+			CertDir:        o.webhookCertPath,
+			CAName:         "modelhub-ca",
+			CAOrganization: "scclabs",
+			DNSName:        fmt.Sprintf("%s.%s.svc", o.certServiceName, ns),
+			ExtraDNSNames:  []string{fmt.Sprintf("%s.%s.svc.cluster.local", o.certServiceName, ns)},
+			IsReady:        certsReady,
+			Webhooks: []rotator.WebhookInfo{
+				{Name: o.mutatingWebhook, Type: rotator.Mutating},
+				{Name: o.validatingHooks, Type: rotator.Validating},
+			},
+			// Every replica serves webhooks, so every replica needs certificates.
+			RequireLeaderElection: false,
+		}); err != nil {
+			return fmt.Errorf("add cert rotator: %w", err)
+		}
+	} else {
+		close(certsReady)
+	}
+
+	if webhooksEnabled {
+		// The webhook server reads its certificate at start, so webhooks are
+		// registered (which starts the server) only once certificates exist.
+		go func() {
+			<-certsReady
+			if err := setupWebhooks(mgr, excluded); err != nil {
+				setupLog.Error(err, "Failed to set up webhooks")
+				os.Exit(1)
+			}
+			setupLog.Info("Webhooks registered")
+		}()
+	}
+	// +kubebuilder:scaffold:builder
+
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return fmt.Errorf("add healthz: %w", err)
+	}
+	ready := healthz.Ping
+	if webhooksEnabled {
+		ready = func(r *http.Request) error {
+			select {
+			case <-certsReady:
+				return mgr.GetWebhookServer().StartedChecker()(r)
+			default:
+				return fmt.Errorf("webhook certificates are not ready")
+			}
+		}
+	}
+	if err := mgr.AddReadyzCheck("readyz", ready); err != nil {
+		return fmt.Errorf("add readyz: %w", err)
+	}
+
+	setupLog.Info("Starting manager", "excludedNamespaces", o.excludedNamespaces)
+	return mgr.Start(ctx)
+}
+
+func setupWebhooks(mgr ctrl.Manager, excluded selection.Excluded) error {
+	if err := webhookv1alpha1.SetupClusterModelPoolWebhookWithManager(mgr); err != nil {
+		return fmt.Errorf("setup pool webhook: %w", err)
+	}
+	if err := webhookv1alpha1.SetupClusterModelWebhookWithManager(mgr); err != nil {
+		return fmt.Errorf("setup model webhook: %w", err)
+	}
+	if err := webhookv1.SetupPodWebhookWithManager(mgr, excluded); err != nil {
+		return fmt.Errorf("setup pod webhook: %w", err)
+	}
+	return nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for p := range strings.SplitSeq(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

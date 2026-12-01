@@ -1,0 +1,23 @@
+# infersvc: base model plus LoRA adapter from the same pool. The webhook adds a
+# single read-only PVC volume with two subPath mounts and checks that the
+# adapter's baseModelRef matches the mounted base version.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: infersvc-vllm-0
+  namespace: ws-demo
+  annotations:
+    modelhub.scclabs.dev/mounts: |
+      [
+        {"name": "qwen3-32b-instruct", "version": "v1", "mountPath": "/models/base"},
+        {"name": "finance-qwen3-lora", "version": "r32-v1", "mountPath": "/models/lora-finance"}
+      ]
+spec:
+  containers:
+    - name: vllm
+      image: vllm/vllm-openai:v0.8.5
+      args:
+        - --model=$(MODEL_QWEN3_32B_INSTRUCT_DIR)
+        - --enable-lora
+        - --lora-modules=finance=$(MODEL_FINANCE_QWEN3_LORA_DIR)
+        - --tensor-parallel-size=2
