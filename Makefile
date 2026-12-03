@@ -54,7 +54,7 @@ test: manifests generate fmt vet setup-envtest ## Run unit and envtest tests.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test ./... -coverprofile cover.out
 
 .PHONY: test-e2e
-test-e2e: ## Run the e2e suite against the current kube context (modelhub must be installed; see hack/e2e/README.md).
+test-e2e: ## Run the e2e suite against the current kube context (modelhub must be installed; see README.md).
 	hack/e2e/run.sh
 
 .PHONY: lint
