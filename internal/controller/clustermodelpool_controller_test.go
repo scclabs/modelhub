@@ -160,12 +160,18 @@ var _ = Describe("ClusterModelPool controller", func() {
 		Eventually(getPVC(ns.Name, pool.Name), timeout, interval).ShouldNot(BeNil())
 
 		By("simulating a binder that bound the PV to an old claim UID")
-		pv, err := getPV(pool.Name, ns.Name)()
-		Expect(err).NotTo(HaveOccurred())
-		pv.Spec.ClaimRef.UID = "stale-uid"
-		Expect(k8sClient.Update(ctx, pv)).To(Succeed())
-		pv.Status.Phase = corev1.VolumeReleased
-		Expect(k8sClient.Status().Update(ctx, pv)).To(Succeed())
+		Eventually(func(g Gomega) {
+			pv, err := getPV(pool.Name, ns.Name)()
+			g.Expect(err).NotTo(HaveOccurred())
+			pv.Status.Phase = corev1.VolumeReleased
+			g.Expect(k8sClient.Status().Update(ctx, pv)).To(Succeed())
+		}, timeout, interval).Should(Succeed())
+		Eventually(func(g Gomega) {
+			pv, err := getPV(pool.Name, ns.Name)()
+			g.Expect(err).NotTo(HaveOccurred())
+			pv.Spec.ClaimRef.UID = "stale-uid"
+			g.Expect(k8sClient.Update(ctx, pv)).To(Succeed())
+		}, timeout, interval).Should(Succeed())
 
 		Eventually(func(g Gomega) {
 			pv, err := getPV(pool.Name, ns.Name)()

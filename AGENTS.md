@@ -1,6 +1,6 @@
 # modelhub — 开发与 Agent 指南
 
-`modelhub` 是基于全闪共享文件系统的 Kubernetes 模型中心（`modelhub.scclabs.dev/v1alpha1`：`ClusterModelPool` / `ClusterModel`）。完整架构、配置与运维说明见 [README.md](README.md)。
+`modelhub` 是基于全闪共享文件系统的 Kubernetes 模型中心（`modelhub.scclabs.dev/v1alpha1`：`ClusterModelPool` / `ClusterModel`）。完整架构、配置与运维说明见 [README.md](./README.md) 及 [docs/](./docs/)。
 
 ## 硬性规则
 
