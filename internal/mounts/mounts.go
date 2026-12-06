@@ -18,10 +18,10 @@ limitations under the License.
 package mounts
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 
@@ -31,19 +31,29 @@ import (
 // MaxRequests bounds the size of one annotation.
 const MaxRequests = 64
 
-// systemPaths may never be shadowed by a model mount.
-var systemPaths = map[string]struct{}{
-	"/": {}, "/bin": {}, "/sbin": {}, "/usr": {}, "/etc": {}, "/lib": {}, "/lib64": {},
-	"/proc": {}, "/sys": {}, "/dev": {}, "/run": {}, "/var/run": {},
+// MaxAnnotationBytes bounds the raw annotation byte length to prevent parser DoS.
+const MaxAnnotationBytes = 64 * 1024
+
+// systemPaths may never be shadowed by a model mount (nor any subpath beneath them, except "/").
+var systemPaths = []string{
+	"/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64",
+	"/proc", "/sys", "/dev", "/run", "/var/run",
 }
 
 // Parse decodes and statically validates the annotation value.
 func Parse(raw string) ([]modelhubv1alpha1.MountRequest, error) {
-	dec := json.NewDecoder(bytes.NewBufferString(raw))
+	if len(raw) > MaxAnnotationBytes {
+		return nil, fmt.Errorf("%s exceeds %d bytes", modelhubv1alpha1.AnnotationMounts, MaxAnnotationBytes)
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var reqs []modelhubv1alpha1.MountRequest
 	if err := dec.Decode(&reqs); err != nil {
 		return nil, fmt.Errorf("%s must be a JSON array of mount requests: %w", modelhubv1alpha1.AnnotationMounts, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s must contain a single JSON array without trailing data", modelhubv1alpha1.AnnotationMounts)
 	}
 	if len(reqs) == 0 {
 		return nil, fmt.Errorf("%s is empty", modelhubv1alpha1.AnnotationMounts)
@@ -75,8 +85,29 @@ func Validate(r *modelhubv1alpha1.MountRequest) error {
 	if r.Kind != modelhubv1alpha1.MountKindClusterModel {
 		return fmt.Errorf("kind %q is not supported yet; only %s is", r.Kind, modelhubv1alpha1.MountKindClusterModel)
 	}
+	if r.Name != "" && strings.ContainsAny(r.Name, "/\\\x00") {
+		return fmt.Errorf("name %q contains a forbidden character", r.Name)
+	}
+	if r.Pool != "" && r.Pool != modelhubv1alpha1.PoolWildcard && strings.ContainsAny(r.Pool, "/\\\x00") {
+		return fmt.Errorf("pool %q contains a forbidden character", r.Pool)
+	}
 	if r.Version == modelhubv1alpha1.ReservedVersionCurrent {
 		return fmt.Errorf("version %q is reserved; pin an explicit version", r.Version)
+	}
+	if r.Version != "" && (strings.ContainsAny(r.Version, "/\\\x00") || r.Version == "." || r.Version == "..") {
+		return fmt.Errorf("version %q contains a forbidden character", r.Version)
+	}
+	if len(r.ContainerNames) > 0 {
+		seen := make(map[string]struct{}, len(r.ContainerNames))
+		for _, c := range r.ContainerNames {
+			if c == "" {
+				return errors.New("containerNames cannot contain an empty name")
+			}
+			if _, dup := seen[c]; dup {
+				return fmt.Errorf("containerNames contains duplicate %q", c)
+			}
+			seen[c] = struct{}{}
+		}
 	}
 	return ValidateMountPath(r.MountPath)
 }
@@ -92,9 +123,32 @@ func ValidateMountPath(p string) error {
 		return fmt.Errorf("mountPath %q is not clean", p)
 	case strings.ContainsAny(p, "\x00\\:"):
 		return fmt.Errorf("mountPath %q contains a forbidden character", p)
-	}
-	if _, ok := systemPaths[p]; ok {
+	case p == "/":
 		return fmt.Errorf("mountPath %q would shadow a system directory", p)
+	}
+	for _, sys := range systemPaths {
+		if Overlap(p, sys) {
+			return fmt.Errorf("mountPath %q would shadow a system directory", p)
+		}
+	}
+	return nil
+}
+
+// ValidateSubPath rejects empty, absolute, unclean, or traversing subPaths.
+func ValidateSubPath(sub string) error {
+	if sub == "" {
+		return errors.New("subPath is empty")
+	}
+	if strings.HasPrefix(sub, "/") || strings.ContainsAny(sub, "\\\x00") {
+		return fmt.Errorf("subPath %q is invalid", sub)
+	}
+	if path.Clean(sub) != sub {
+		return fmt.Errorf("subPath %q is not clean", sub)
+	}
+	for seg := range strings.SplitSeq(sub, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("subPath %q contains traversal segment", sub)
+		}
 	}
 	return nil
 }

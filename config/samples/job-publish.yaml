@@ -13,11 +13,19 @@ spec:
     spec:
       restartPolicy: Never
       serviceAccountName: modelhub-publisher
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       # The image is distroless (no shell), so download and publish run as
       # two steps.
       initContainers:
         - name: download
-          image: ghcr.io/scclabs/modelhub:0.2.0
+          image: ghcr.io/scclabs/modelhub:0.2.1
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           command:
             - /modelhub-publish
             - download
@@ -36,7 +44,11 @@ spec:
               mountPath: /store
       containers:
         - name: publish
-          image: ghcr.io/scclabs/modelhub:0.2.0
+          image: ghcr.io/scclabs/modelhub:0.2.1
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           command:
             - /modelhub-publish
             - publish

@@ -255,6 +255,47 @@ var _ = Describe("Pod mutator", Ordered, func() {
 		Entry("conflicting volume name", tenant, `[{"pool":"pub","mountPath":"/data"}]`, "already has a volume", func(p *corev1.Pod) {
 			p.Spec.Volumes = []corev1.Volume{{Name: "modelhub-pool-pub", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 		}),
+		Entry("forged injected annotation bypass", tenant, `[{"name":"nope","mountPath":"/models"}]`, "reserved and cannot be set", func(p *corev1.Pod) {
+			p.Annotations[modelhubv1alpha1.AnnotationInjected] = "true"
+		}),
+		Entry("forged resolved annotation", tenant, `[{"name":"bge-m3","mountPath":"/models"}]`, "reserved and cannot be set", func(p *corev1.Pod) {
+			p.Annotations[modelhubv1alpha1.AnnotationResolved] = `[{"kind":"Pool","pool":"pub","mountPath":"/models"}]`
+		}),
+		Entry("excluded namespace", "kube-system", `[{"name":"bge-m3","mountPath":"/models"}]`, "excluded", nil),
+		Entry("system subpath shadowing", tenant, `[{"name":"bge-m3","mountPath":"/etc/ld.so.preload"}]`, "system directory", nil),
+		Entry("trailing json garbage", tenant, `[{"name":"bge-m3","mountPath":"/models"}] {"evil":1}`, "trailing data", nil),
+		Entry("duplicate containerNames", tenant, `[{"name":"bge-m3","mountPath":"/models","containerNames":["main","main"]}]`, "duplicate", nil),
+		Entry("unclean existing mount overlap", tenant, `[{"name":"bge-m3","mountPath":"/data/tmp"}]`, "overlaps", func(p *corev1.Pod) {
+			p.Spec.Volumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "scratch", MountPath: "/data//tmp"}}
+		}),
+		Entry("writable shadow PVC volume in pod spec", tenant, `[{"name":"bge-m3","mountPath":"/models/bge"}]`, "without readOnly=true", func(p *corev1.Pod) {
+			p.Spec.Volumes = []corev1.Volume{{
+				Name: "sneaky",
+				VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "modelhub-pool-pub",
+						ReadOnly:  false,
+					},
+				},
+			}}
+		}),
+		Entry("writable volumeMount referencing shadow PVC", tenant, `[{"name":"bge-m3","mountPath":"/models/bge"}]`, "without readOnly=true", func(p *corev1.Pod) {
+			p.Spec.Volumes = []corev1.Volume{{
+				Name: "sneaky",
+				VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "modelhub-pool-pub",
+						ReadOnly:  true,
+					},
+				},
+			}}
+			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{
+				Name:      "sneaky",
+				MountPath: "/other",
+				ReadOnly:  false,
+			}}
+		}),
 	)
 })
 
@@ -349,5 +390,45 @@ var _ = Describe("CRD validating webhooks", func() {
 		cur.Spec.Versions[0].State = modelhubv1alpha1.VersionStateDeprecated
 		cur.Spec.Versions = cur.Spec.Versions[:1]
 		Expect(k8sClient.Update(ctx, cur)).To(Succeed())
+	})
+
+	It("prevents clearing unsafeSerialization on published versions", func() {
+		p := pool("unsafe-pool")
+		p.Spec.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"none": "none"}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		m := model("pickle-model", "unsafe-pool", modelhubv1alpha1.ModelVersion{
+			Version: "v1", State: modelhubv1alpha1.VersionStateReady, UnsafeSerialization: true,
+		})
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+
+		cur := &modelhubv1alpha1.ClusterModel{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), cur)).To(Succeed())
+		cur.Spec.Versions[0].UnsafeSerialization = false
+		err := k8sClient.Update(ctx, cur)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("unsafeSerialization cannot be cleared"))
+	})
+
+	It("rejects rw mountOptions, unclean NFS paths, and incomplete CSI secret refs", func() {
+		badRW := pool("bad-rw-pool")
+		badRW.Spec.MountOptions = []string{"vers=4.1,rw"}
+		err := k8sClient.Create(ctx, badRW)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring(`cannot include "rw"`))
+
+		badNFS := pool("bad-nfs-path")
+		badNFS.Spec.Source.NFS.Path = "/public/../staging"
+		err = k8sClient.Create(ctx, badNFS)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("clean absolute path"))
+
+		badSecret := pool("bad-csi-secret")
+		badSecret.Spec.Source = modelhubv1alpha1.PoolVolumeSource{CSI: &modelhubv1alpha1.CSIPoolSource{
+			Driver:               "csi.juicefs.com",
+			NodePublishSecretRef: &corev1.SecretReference{Name: "only-name"},
+		}}
+		err = k8sClient.Create(ctx, badSecret)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("both name and namespace"))
 	})
 })

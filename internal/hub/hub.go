@@ -32,7 +32,9 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 )
@@ -45,6 +47,8 @@ const (
 	ProviderHuggingFace Provider = "HuggingFace"
 	// ProviderModelScope is modelscope.cn or a mirror.
 	ProviderModelScope Provider = "ModelScope"
+
+	schemeHTTPS = "https"
 )
 
 // Options configures a download.
@@ -88,12 +92,83 @@ type Result struct {
 	Downloaded int
 }
 
+var hashBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1024*1024)
+		return &b
+	},
+}
+
+func defaultHTTPClient() *http.Client {
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			orig := via[0].URL
+			if orig.Scheme == schemeHTTPS && req.URL.Scheme != schemeHTTPS {
+				return fmt.Errorf("refusing redirect downgrade from https to %s", req.URL.Scheme)
+			}
+			// Never leak hub bearer tokens to third-party CDNs or presigned S3 hosts.
+			if !strings.EqualFold(req.URL.Host, orig.Host) {
+				req.Header.Del("Authorization")
+			}
+			return nil
+		},
+	}
+}
+
+func validateRepoID(repoID string) error {
+	if repoID == "" {
+		return errors.New("repoID is required")
+	}
+	if strings.HasPrefix(repoID, "/") || strings.HasSuffix(repoID, "/") ||
+		strings.ContainsAny(repoID, "?#\\\x00") {
+		return fmt.Errorf("invalid repoID %q", repoID)
+	}
+	for seg := range strings.SplitSeq(repoID, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("invalid repoID %q", repoID)
+		}
+	}
+	return nil
+}
+
+func validateBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(raw, "/")
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid hub endpoint %q: %w", raw, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != schemeHTTPS) || u.Host == "" {
+		return "", fmt.Errorf("invalid hub endpoint %q: must be http or https with host", raw)
+	}
+	return trimmed, nil
+}
+
+func escapePathSegments(p string) string {
+	segs := strings.Split(p, "/")
+	for i := range segs {
+		segs[i] = url.PathEscape(segs[i])
+	}
+	return strings.Join(segs, "/")
+}
+
 // Download lists the repository and fetches every selected file into
 // OutDir. Files that already exist with the expected size (and LFS sha256,
 // when known) are skipped, and partial downloads resume from *.part files.
 func Download(ctx context.Context, opts Options) (*Result, error) {
-	if opts.RepoID == "" {
-		return nil, errors.New("repoID is required")
+	if err := validateRepoID(opts.RepoID); err != nil {
+		return nil, err
 	}
 	if opts.OutDir == "" {
 		return nil, errors.New("output directory is required")
@@ -103,7 +178,7 @@ func Download(ctx context.Context, opts Options) (*Result, error) {
 	}
 	hc := opts.HTTPClient
 	if hc == nil {
-		hc = &http.Client{}
+		hc = defaultHTTPClient()
 	}
 	rev, files, err := List(ctx, hc, opts)
 	if err != nil {
@@ -116,14 +191,21 @@ func Download(ctx context.Context, opts Options) (*Result, error) {
 	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
 		return nil, err
 	}
+	realOut, err := filepath.EvalSymlinks(opts.OutDir)
+	if err != nil {
+		return nil, err
+	}
 
 	var bytes, skipped, downloaded atomic.Int64
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(opts.Concurrency)
 	for _, f := range files {
 		g.Go(func() error {
-			dst, err := safeJoin(opts.OutDir, f.Path)
+			dst, err := safeJoin(realOut, f.Path)
 			if err != nil {
+				return err
+			}
+			if err := ensureNoSymlinks(realOut, dst); err != nil {
 				return err
 			}
 			done, err := alreadyDownloaded(dst, f)
@@ -176,6 +258,9 @@ func Select(files []File, opts Options) []File {
 
 // List returns the resolved revision and the files of the repository.
 func List(ctx context.Context, hc *http.Client, opts Options) (string, []File, error) {
+	if err := validateRepoID(opts.RepoID); err != nil {
+		return "", nil, err
+	}
 	switch opts.Provider {
 	case ProviderModelScope:
 		return listModelScope(ctx, hc, opts)
@@ -191,12 +276,16 @@ func listModelScope(ctx context.Context, hc *http.Client, opts Options) (string,
 	if rev == "" {
 		rev = "master"
 	}
-	base := strings.TrimRight(opts.Endpoint, "/")
-	if base == "" {
-		base = "https://modelscope.cn"
+	rawBase := opts.Endpoint
+	if rawBase == "" {
+		rawBase = "https://modelscope.cn"
+	}
+	base, err := validateBaseURL(rawBase)
+	if err != nil {
+		return "", nil, err
 	}
 	apiURL := fmt.Sprintf("%s/api/v1/models/%s/repo/files?Revision=%s&Recursive=True",
-		base, opts.RepoID, url.QueryEscape(rev))
+		base, escapePathSegments(opts.RepoID), url.QueryEscape(rev))
 	body, err := getJSON(ctx, hc, apiURL, opts.Token)
 	if err != nil {
 		return "", nil, fmt.Errorf("list ModelScope files: %w", err)
@@ -234,7 +323,7 @@ func listModelScope(ctx context.Context, hc *http.Client, opts Options) (string,
 			Size:   f.Size,
 			SHA256: f.Sha256,
 			URL: fmt.Sprintf("%s/api/v1/models/%s/repo?Revision=%s&FilePath=%s",
-				base, opts.RepoID, url.QueryEscape(rev), url.QueryEscape(p)),
+				base, escapePathSegments(opts.RepoID), url.QueryEscape(rev), url.QueryEscape(p)),
 		})
 	}
 	return resolved, out, nil
@@ -245,15 +334,20 @@ func listHuggingFace(ctx context.Context, hc *http.Client, opts Options) (string
 	if rev == "" {
 		rev = "main"
 	}
-	base := strings.TrimRight(opts.Endpoint, "/")
-	if base == "" {
-		base = strings.TrimRight(os.Getenv("HF_ENDPOINT"), "/")
+	rawBase := opts.Endpoint
+	if rawBase == "" {
+		rawBase = os.Getenv("HF_ENDPOINT")
 	}
-	if base == "" {
-		base = "https://huggingface.co"
+	if rawBase == "" {
+		rawBase = "https://huggingface.co"
 	}
-	resolved := resolveHuggingFaceRevision(ctx, hc, base, opts.RepoID, rev, opts.Token)
-	treeURL := fmt.Sprintf("%s/api/models/%s/tree/%s?recursive=true", base, opts.RepoID, url.PathEscape(resolved))
+	base, err := validateBaseURL(rawBase)
+	if err != nil {
+		return "", nil, err
+	}
+	repoEsc := escapePathSegments(opts.RepoID)
+	resolved := resolveHuggingFaceRevision(ctx, hc, base, repoEsc, rev, opts.Token)
+	treeURL := fmt.Sprintf("%s/api/models/%s/tree/%s?recursive=true", base, repoEsc, url.PathEscape(resolved))
 	body, err := getJSON(ctx, hc, treeURL, opts.Token)
 	if err != nil {
 		return "", nil, fmt.Errorf("list HuggingFace files: %w", err)
@@ -278,7 +372,7 @@ func listHuggingFace(ctx context.Context, hc *http.Client, opts Options) (string
 		f := File{
 			Path: it.Path,
 			Size: it.Size,
-			URL:  fmt.Sprintf("%s/%s/resolve/%s/%s", base, opts.RepoID, url.PathEscape(resolved), it.Path),
+			URL:  fmt.Sprintf("%s/%s/resolve/%s/%s", base, repoEsc, url.PathEscape(resolved), escapePathSegments(it.Path)),
 		}
 		if it.LFS != nil {
 			if it.LFS.Size > 0 {
@@ -323,7 +417,11 @@ func getJSON(ctx context.Context, hc *http.Client, rawURL, token string) ([]byte
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s returned %d: %s", rawURL, resp.StatusCode, strings.TrimSpace(string(body)))
+		msg := strings.TrimSpace(string(body))
+		if len(msg) > 512 {
+			msg = msg[:512] + "..."
+		}
+		return nil, fmt.Errorf("GET %s returned %d: %s", rawURL, resp.StatusCode, msg)
 	}
 	return body, nil
 }
@@ -336,7 +434,10 @@ func fetch(ctx context.Context, hc *http.Client, f File, dst, token string) (int
 	}
 	part := dst + ".part"
 	var offset int64
-	if st, err := os.Stat(part); err == nil {
+	if st, err := os.Lstat(part); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return 0, fmt.Errorf("refusing symlink partial file %s", part)
+		}
 		offset = st.Size()
 		if f.Size > 0 && offset > f.Size {
 			offset = 0
@@ -360,9 +461,13 @@ func fetch(ctx context.Context, hc *http.Client, f File, dst, token string) (int
 	defer func() { _ = resp.Body.Close() }()
 
 	flags := os.O_CREATE | os.O_WRONLY
+	remaining := f.Size
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		flags |= os.O_APPEND
+		if f.Size > 0 {
+			remaining = f.Size - offset
+		}
 	case http.StatusOK:
 		// The server ignored the Range header; start over.
 		flags |= os.O_TRUNC
@@ -376,7 +481,14 @@ func fetch(ctx context.Context, hc *http.Client, f File, dst, token string) (int
 		if err != nil {
 			return 0, err
 		}
-		if _, err := io.Copy(out, resp.Body); err != nil {
+		reader := io.Reader(resp.Body)
+		if remaining > 0 {
+			reader = io.LimitReader(resp.Body, remaining+1)
+		}
+		bufPtr := hashBufPool.Get().(*[]byte)
+		_, err = io.CopyBuffer(out, reader, *bufPtr)
+		hashBufPool.Put(bufPtr)
+		if err != nil {
 			_ = out.Close()
 			return 0, err
 		}
@@ -441,10 +553,35 @@ func FileSHA256(p string) (string, error) {
 	}
 	defer func() { _ = fh.Close() }()
 	h := sha256.New()
-	if _, err := io.Copy(h, fh); err != nil {
+	bufPtr := hashBufPool.Get().(*[]byte)
+	_, err = io.CopyBuffer(h, fh, *bufPtr)
+	hashBufPool.Put(bufPtr)
+	if err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func ensureNoSymlinks(root, target string) error {
+	rel, err := filepath.Rel(root, target)
+	if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return fmt.Errorf("refusing unsafe repository path %q", target)
+	}
+	cur := root
+	for seg := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through symlink %q", cur)
+		}
+	}
+	return nil
 }
 
 func isSHA256(s string) bool {

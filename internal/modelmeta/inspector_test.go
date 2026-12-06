@@ -161,3 +161,31 @@ func TestInspectDirStrictRejectsTrainingStates(t *testing.T) {
 		t.Fatalf("training states are allowed when requested: %v", err)
 	}
 }
+
+func TestInspectSafetensorsSecurityLimits(t *testing.T) {
+	dir := t.TempDir()
+
+	// Implausible headerLen larger than file size must be rejected without 64MiB allocation.
+	var lenBuf [8]byte
+	binary.LittleEndian.PutUint64(lenBuf[:], 64*1024*1024)
+	tiny := append(lenBuf[:], []byte(`{"w":{"dtype":"BF16","shape":[4]}}`)...)
+	p := filepath.Join(dir, "tiny.safetensors")
+	if err := os.WriteFile(p, tiny, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := modelmeta.InspectSafetensorsFile(p); err == nil {
+		t.Fatal("expected implausible header length error")
+	}
+
+	// Overflowing tensor shape must be rejected.
+	hdr := []byte(`{"w":{"dtype":"BF16","shape":[9223372036854775807,2]}}`)
+	binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(hdr)))
+	overflow := append(lenBuf[:], hdr...)
+	p2 := filepath.Join(dir, "overflow.safetensors")
+	if err := os.WriteFile(p2, overflow, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := modelmeta.InspectSafetensorsFile(p2); err == nil {
+		t.Fatal("expected int64 overflow error")
+	}
+}

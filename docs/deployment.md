@@ -56,6 +56,8 @@ kubectl -n modelhub-system logs deploy/modelhub | tail
 | `--cert-rotation` | `true` | 关闭时需由 cert-manager 提供证书；开启时要求 `POD_NAMESPACE` |
 | `--cert-secret` / `--cert-service-name` | `modelhub-webhook-cert` / `modelhub-webhook` | Chart 会传入实际名称 |
 | `--mutating-webhook-configuration` / `--validating-webhook-configuration` | `modelhub-mutating` / `modelhub-validating` | 需要注入 `caBundle` 的配置名 |
+| `--kube-api-qps` / `--kube-api-burst` | `100` / `200` | Kubernetes API 客户端速率限制 |
+| `--pool-concurrency` / `--model-concurrency` | `2` / `4` | `ClusterModelPool` 与 `ClusterModel` 控制器最大并发 reconcile 数 |
 | `--zap-log-level` | `info` | 日志级别 |
 
 环境变量 `ENABLE_WEBHOOKS=false` 可关闭全部 Webhook（`make run` 使用），此时只能直接挂载 Shadow PVC。
