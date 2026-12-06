@@ -186,9 +186,12 @@ func inspectWalkEntry(
 		return nil
 	}
 
-	fi, err := d.Info()
+	fi, err := os.Stat(resolved)
 	if err != nil {
 		return err
+	}
+	if fi.IsDir() {
+		return nil
 	}
 	size := fi.Size()
 	if !isWeightFile(relSlash) {

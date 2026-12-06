@@ -189,3 +189,39 @@ func TestInspectSafetensorsSecurityLimits(t *testing.T) {
 		t.Fatal("expected int64 overflow error")
 	}
 }
+
+func TestInspectDirInternalSymlinksUseTargetStat(t *testing.T) {
+	dir := t.TempDir()
+	blobs := filepath.Join(dir, "blobs")
+	if err := os.MkdirAll(blobs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stBytes := BuildValidSafetensors(t, "w", "BF16", []int64{32, 32}, 2048)
+	blobFile := filepath.Join(blobs, "sha256-deadbeef")
+	if err := os.WriteFile(blobFile, stBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink inside root pointing to weight blob and symlink pointing to an internal subdir.
+	if err := os.Symlink(filepath.Join("blobs", "sha256-deadbeef"), filepath.Join(dir, "model.safetensors")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("blobs", filepath.Join(dir, "blobs-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := modelmeta.InspectDir(dir, modelhubv1alpha1.ArtifactTypeFullWeight, modelmeta.InspectOptions{})
+	if err != nil {
+		t.Fatalf("InspectDir failed: %v", err)
+	}
+	if len(res.WeightFiles) != 1 {
+		t.Fatalf("expected 1 weight file, got %d", len(res.WeightFiles))
+	}
+	if res.WeightFiles[0].Size != int64(len(stBytes)) {
+		t.Fatalf("symlinked weight size = %d, want target file size %d", res.WeightFiles[0].Size, len(stBytes))
+	}
+	for _, cf := range res.ConfigFiles {
+		if cf.RelPath == "blobs-link" {
+			t.Fatalf("symlinked directory %q must not be recorded as a ConfigFile", cf.RelPath)
+		}
+	}
+}

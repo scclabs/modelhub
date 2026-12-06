@@ -86,10 +86,6 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	if err := m.Decoder.Decode(req, pod); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	raw, ok := pod.Annotations[modelhubv1alpha1.AnnotationMounts]
-	if !ok {
-		return admission.Allowed("")
-	}
 	// Never trust pre-populated output annotations on Pod creation; doing so
 	// would let a tenant bypass mount validation and read-only enforcement.
 	if _, forged := pod.Annotations[modelhubv1alpha1.AnnotationInjected]; forged {
@@ -97,6 +93,10 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	}
 	if _, forged := pod.Annotations[modelhubv1alpha1.AnnotationResolved]; forged {
 		return admission.Denied(fmt.Sprintf("annotation %s is reserved and cannot be set on pod creation", modelhubv1alpha1.AnnotationResolved))
+	}
+	raw, ok := pod.Annotations[modelhubv1alpha1.AnnotationMounts]
+	if !ok {
+		return admission.Allowed("")
 	}
 
 	entries, warnings, err := m.resolve(ctx, req.Namespace, raw)
