@@ -13,6 +13,7 @@ subjects:
     name: {{ include "modelhub.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 ---
+{{- if or (not .Values.webhook.certManager.enabled) .Values.metrics.enabled }}
 # Webhook configurations are cluster scoped. The built-in cert-controller
 # watches them and injects the caBundle into the two owned by this release.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -22,10 +23,10 @@ metadata:
   labels:
     {{- include "modelhub.labels" . | nindent 4 }}
 rules:
+  {{- if not .Values.webhook.certManager.enabled }}
   - apiGroups: [admissionregistration.k8s.io]
     resources: [mutatingwebhookconfigurations, validatingwebhookconfigurations]
     verbs: [get, list, watch]
-  {{- if not .Values.webhook.certManager.enabled }}
   - apiGroups: [admissionregistration.k8s.io]
     resources: [mutatingwebhookconfigurations]
     resourceNames: [{{ include "modelhub.mutatingName" . }}]
@@ -58,6 +59,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "modelhub.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
 ---
 # Leader election and the webhook certificate Secret live in the release namespace.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -74,10 +76,10 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  {{- if not .Values.webhook.certManager.enabled }}
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, watch]
-  {{- if not .Values.webhook.certManager.enabled }}
   - apiGroups: [""]
     resources: [secrets]
     resourceNames: [{{ include "modelhub.certSecret" . }}]

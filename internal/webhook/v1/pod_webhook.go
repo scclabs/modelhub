@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 
@@ -86,8 +87,16 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 	raw, ok := pod.Annotations[modelhubv1alpha1.AnnotationMounts]
-	if !ok || pod.Annotations[modelhubv1alpha1.AnnotationInjected] == "true" {
+	if !ok {
 		return admission.Allowed("")
+	}
+	// Never trust pre-populated output annotations on Pod creation; doing so
+	// would let a tenant bypass mount validation and read-only enforcement.
+	if _, forged := pod.Annotations[modelhubv1alpha1.AnnotationInjected]; forged {
+		return admission.Denied(fmt.Sprintf("annotation %s is reserved and cannot be set on pod creation", modelhubv1alpha1.AnnotationInjected))
+	}
+	if _, forged := pod.Annotations[modelhubv1alpha1.AnnotationResolved]; forged {
+		return admission.Denied(fmt.Sprintf("annotation %s is reserved and cannot be set on pod creation", modelhubv1alpha1.AnnotationResolved))
 	}
 
 	entries, warnings, err := m.resolve(ctx, req.Namespace, raw)
@@ -127,6 +136,9 @@ func (m *PodMutator) resolve(ctx context.Context, namespace, raw string) ([]entr
 	reqs, err := mounts.Parse(raw)
 	if err != nil {
 		return nil, nil, deny("%v", err)
+	}
+	if namespace == "" || m.Excluded.Has(namespace) {
+		return nil, nil, deny("namespace %q is excluded from modelhub mounts", namespace)
 	}
 	ns := &corev1.Namespace{}
 	if err := m.Client.Get(ctx, types.NamespacedName{Name: namespace}, ns); err != nil {
@@ -178,14 +190,25 @@ func (m *PodMutator) resolve(ctx context.Context, namespace, raw string) ([]entr
 // its base model gets exactly the base version it was built for, so a
 // serving pod never loads an incompatible pair.
 func checkBaseModels(entries []entry) ([]string, error) {
-	mounted := map[string]string{}
-	for _, e := range entries {
-		if e.model != "" {
-			mounted[e.model] = e.resolved.Version
+	hasBaseRef := false
+	for i := range entries {
+		if entries[i].baseRef != nil {
+			hasBaseRef = true
+			break
+		}
+	}
+	if !hasBaseRef {
+		return nil, nil
+	}
+	mounted := make(map[string]string, len(entries))
+	for i := range entries {
+		if entries[i].model != "" {
+			mounted[entries[i].model] = entries[i].resolved.Version
 		}
 	}
 	var warnings []string
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		if e.baseRef == nil {
 			continue
 		}
@@ -236,11 +259,15 @@ func (m *PodMutator) resolveModel(ctx context.Context, ns *corev1.Namespace, r m
 	if v.UnsafeSerialization {
 		warns = append(warns, fmt.Sprintf("ClusterModel %q version %q contains pickle weights that can execute code when loaded", r.Name, version))
 	}
+	subPath := cm.SubPath(version)
+	if err := mounts.ValidateSubPath(subPath); err != nil {
+		return entry{}, nil, deny("ClusterModel %q invalid subPath: %v", cm.Name, err)
+	}
 	e := entry{
 		resolved: modelhubv1alpha1.ResolvedMount{
 			Kind: string(modelhubv1alpha1.MountKindClusterModel), Name: cm.Name, Version: version,
 			ArtifactType: string(cm.EffectiveArtifactType()), Digest: v.Digest,
-			Pool: pool.Name, SubPath: cm.SubPath(version), MountPath: r.MountPath,
+			Pool: pool.Name, SubPath: subPath, MountPath: r.MountPath,
 		},
 		env:        naming.ModelEnv(cm.Name),
 		model:      cm.Name,
@@ -257,7 +284,6 @@ func (m *PodMutator) resolveAllPools(ctx context.Context, ns *corev1.Namespace, 
 	if err := m.Client.List(ctx, pools); err != nil {
 		return nil, err
 	}
-	slices.SortFunc(pools.Items, func(a, b modelhubv1alpha1.ClusterModelPool) int { return strings.Compare(a.Name, b.Name) })
 	var out []entry
 	for i := range pools.Items {
 		p := &pools.Items[i]
@@ -278,6 +304,7 @@ func (m *PodMutator) resolveAllPools(ctx context.Context, ns *corev1.Namespace, 
 	if len(out) == 0 {
 		return nil, deny("no ClusterModelPool is available in namespace %q", ns.Name)
 	}
+	slices.SortFunc(out, func(a, b entry) int { return strings.Compare(a.resolved.Pool, b.resolved.Pool) })
 	// The parent directory is exported once for discovery.
 	out = append(out, entry{
 		resolved:   modelhubv1alpha1.ResolvedMount{Kind: kindPoolRoot, MountPath: r.MountPath},
@@ -314,50 +341,94 @@ func (m *PodMutator) usablePool(ctx context.Context, ns *corev1.Namespace, name 
 
 // checkConflicts rejects duplicate models, env names and overlapping paths.
 func checkConflicts(entries []entry) error {
-	models := map[string]bool{}
-	envs := map[string]bool{}
-	for i, e := range entries {
+	models := make(map[string]struct{}, len(entries))
+	envs := make(map[string]struct{}, len(entries))
+	mountPaths := make([]string, 0, len(entries))
+	for i := range entries {
+		e := &entries[i]
 		if e.model != "" {
-			if models[e.model] {
+			if _, dup := models[e.model]; dup {
 				return deny("ClusterModel %q is requested more than once", e.model)
 			}
-			models[e.model] = true
+			models[e.model] = struct{}{}
 		}
-		if envs[e.env] {
+		if _, dup := envs[e.env]; dup {
 			return deny("mounts produce the environment variable %s more than once", e.env)
 		}
-		envs[e.env] = true
-		if e.resolved.Kind == kindPoolRoot {
-			// Not a mount: only an environment variable for the parent directory.
-			continue
+		envs[e.env] = struct{}{}
+		if e.resolved.Kind != kindPoolRoot {
+			mountPaths = append(mountPaths, e.resolved.MountPath)
 		}
-		for _, o := range entries[i+1:] {
-			if o.resolved.Kind != kindPoolRoot && mounts.Overlap(e.resolved.MountPath, o.resolved.MountPath) {
-				return deny("mountPath %q overlaps %q", e.resolved.MountPath, o.resolved.MountPath)
-			}
+	}
+	if len(mountPaths) <= 1 {
+		return nil
+	}
+	// Sort with '/' ordered before all other bytes so any ancestor path precedes
+	// all of its descendants before any sibling (e.g. /a < /a/b < /a-c).
+	slices.SortFunc(mountPaths, cmpMountPath)
+	for i := 1; i < len(mountPaths); i++ {
+		if mounts.Overlap(mountPaths[i-1], mountPaths[i]) {
+			return deny("mountPath %q overlaps %q", mountPaths[i-1], mountPaths[i])
 		}
 	}
 	return nil
 }
 
-// inject mutates the pod in place.
-func inject(pod *corev1.Pod, entries []entry) error {
-	// Volumes: one per pool.
-	for _, e := range entries {
+func cmpMountPath(a, b string) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		ca, cb := a[i], b[i]
+		if ca == cb {
+			continue
+		}
+		if ca == '/' {
+			return -1
+		}
+		if cb == '/' {
+			return 1
+		}
+		if ca < cb {
+			return -1
+		}
+		return 1
+	}
+	return len(a) - len(b)
+}
+
+type containerState struct {
+	envNames   map[string]struct{}
+	cleanPaths []string
+}
+
+func injectVolumes(pod *corev1.Pod, entries []entry) (map[string]struct{}, error) {
+	volByName := make(map[string]int, len(pod.Spec.Volumes)+len(entries))
+	poolVolNames := map[string]struct{}{}
+	for i := range pod.Spec.Volumes {
+		v := &pod.Spec.Volumes[i]
+		volByName[v.Name] = i
+		if v.PersistentVolumeClaim != nil && strings.HasPrefix(v.PersistentVolumeClaim.ClaimName, naming.ClaimPrefix) {
+			if !v.PersistentVolumeClaim.ReadOnly {
+				return nil, fmt.Errorf("volume %q references modelhub claim %q without readOnly=true", v.Name, v.PersistentVolumeClaim.ClaimName)
+			}
+			poolVolNames[v.Name] = struct{}{}
+		}
+	}
+	for i := range entries {
+		e := &entries[i]
 		if e.resolved.Kind == kindPoolRoot {
 			continue
 		}
 		name := naming.VolumeName(e.resolved.Pool)
 		claim := naming.ClaimName(e.resolved.Pool)
-		idx := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
-		if idx >= 0 {
+		if idx, exists := volByName[name]; exists {
 			v := pod.Spec.Volumes[idx]
 			if v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != claim {
-				return fmt.Errorf("pod already has a volume named %q that is not the modelhub claim %q", name, claim)
+				return nil, fmt.Errorf("pod already has a volume named %q that is not the modelhub claim %q", name, claim)
 			}
 			pod.Spec.Volumes[idx].PersistentVolumeClaim.ReadOnly = true
 			continue
 		}
+		volByName[name] = len(pod.Spec.Volumes)
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
 			Name: name,
 			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
@@ -365,36 +436,72 @@ func inject(pod *corev1.Pod, entries []entry) error {
 			}},
 		})
 	}
+	return poolVolNames, nil
+}
 
-	for _, e := range entries {
-		targets, err := targetContainers(pod, e.containers)
+func buildContainerStates(pod *corev1.Pod, poolVolNames map[string]struct{}) (map[*corev1.Container]*containerState, error) {
+	states := make(map[*corev1.Container]*containerState, len(pod.Spec.Containers)+len(pod.Spec.InitContainers))
+	register := func(c *corev1.Container) error {
+		st := &containerState{
+			envNames:   make(map[string]struct{}, len(c.Env)),
+			cleanPaths: make([]string, 0, len(c.VolumeMounts)),
+		}
+		for _, v := range c.Env {
+			st.envNames[v.Name] = struct{}{}
+		}
+		for _, vm := range c.VolumeMounts {
+			if _, isPoolVol := poolVolNames[vm.Name]; isPoolVol && !vm.ReadOnly {
+				return fmt.Errorf("container %q mounts modelhub volume %q without readOnly=true", c.Name, vm.Name)
+			}
+			st.cleanPaths = append(st.cleanPaths, path.Clean(vm.MountPath))
+		}
+		states[c] = st
+		return nil
+	}
+	for i := range pod.Spec.Containers {
+		if err := register(&pod.Spec.Containers[i]); err != nil {
+			return nil, err
+		}
+	}
+	for i := range pod.Spec.InitContainers {
+		if err := register(&pod.Spec.InitContainers[i]); err != nil {
+			return nil, err
+		}
+	}
+	return states, nil
+}
+
+// inject mutates the pod in place.
+func inject(pod *corev1.Pod, entries []entry) error {
+	poolVolNames, err := injectVolumes(pod, entries)
+	if err != nil {
+		return err
+	}
+	statesByPtr, err := buildContainerStates(pod, poolVolNames)
+	if err != nil {
+		return err
+	}
+
+	var defaultTargets []*corev1.Container
+	targetCache := map[string][]*corev1.Container{}
+	for i := range entries {
+		e := &entries[i]
+		targets, err := resolveTargets(pod, e.containers, &defaultTargets, targetCache)
 		if err != nil {
 			return err
 		}
+		volName := naming.VolumeName(e.resolved.Pool)
 		for _, c := range targets {
-			if e.resolved.Kind != kindPoolRoot {
-				for _, vm := range c.VolumeMounts {
-					if mounts.Overlap(vm.MountPath, e.resolved.MountPath) {
-						return fmt.Errorf("container %q already mounts %q, which overlaps %q", c.Name, vm.MountPath, e.resolved.MountPath)
-					}
-				}
-				c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
-					Name:      naming.VolumeName(e.resolved.Pool),
-					MountPath: e.resolved.MountPath,
-					SubPath:   e.resolved.SubPath,
-					ReadOnly:  true,
-				})
-			}
-			if !slices.ContainsFunc(c.Env, func(v corev1.EnvVar) bool { return v.Name == e.env }) {
-				c.Env = append(c.Env, corev1.EnvVar{Name: e.env, Value: e.resolved.MountPath})
+			if err := injectContainerEntry(c, statesByPtr[c], e, volName); err != nil {
+				return err
 			}
 		}
 	}
 
 	resolved := make([]modelhubv1alpha1.ResolvedMount, 0, len(entries))
-	for _, e := range entries {
-		if e.resolved.Kind != kindPoolRoot {
-			resolved = append(resolved, e.resolved)
+	for i := range entries {
+		if entries[i].resolved.Kind != kindPoolRoot {
+			resolved = append(resolved, entries[i].resolved)
 		}
 	}
 	data, err := json.Marshal(resolved)
@@ -406,6 +513,56 @@ func inject(pod *corev1.Pod, entries []entry) error {
 	}
 	pod.Annotations[modelhubv1alpha1.AnnotationInjected] = "true"
 	pod.Annotations[modelhubv1alpha1.AnnotationResolved] = string(data)
+	return nil
+}
+
+func resolveTargets(
+	pod *corev1.Pod,
+	names []string,
+	defaultTargets *[]*corev1.Container,
+	cache map[string][]*corev1.Container,
+) ([]*corev1.Container, error) {
+	if len(names) == 0 {
+		if *defaultTargets == nil {
+			ts, err := targetContainers(pod, nil)
+			if err != nil {
+				return nil, err
+			}
+			*defaultTargets = ts
+		}
+		return *defaultTargets, nil
+	}
+	key := strings.Join(names, "\x00")
+	if ts, ok := cache[key]; ok {
+		return ts, nil
+	}
+	ts, err := targetContainers(pod, names)
+	if err != nil {
+		return nil, err
+	}
+	cache[key] = ts
+	return ts, nil
+}
+
+func injectContainerEntry(c *corev1.Container, st *containerState, e *entry, volName string) error {
+	if e.resolved.Kind != kindPoolRoot {
+		for _, existingPath := range st.cleanPaths {
+			if mounts.Overlap(existingPath, e.resolved.MountPath) {
+				return fmt.Errorf("container %q already mounts %q, which overlaps %q", c.Name, existingPath, e.resolved.MountPath)
+			}
+		}
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
+			Name:      volName,
+			MountPath: e.resolved.MountPath,
+			SubPath:   e.resolved.SubPath,
+			ReadOnly:  true,
+		})
+		st.cleanPaths = append(st.cleanPaths, e.resolved.MountPath)
+	}
+	if _, exists := st.envNames[e.env]; !exists {
+		c.Env = append(c.Env, corev1.EnvVar{Name: e.env, Value: e.resolved.MountPath})
+		st.envNames[e.env] = struct{}{}
+	}
 	return nil
 }
 

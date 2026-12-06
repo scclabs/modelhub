@@ -35,12 +35,12 @@ spec:
 | `namespaceSelector` | 必填的 `LabelSelector`；`{}` 表示所有未被排除的 Namespace；终止中的 Namespace 永不选择 |
 | `capacity` | 必填，写入 PV/PVC 的容量；不可变 |
 | `storageClassName` | 默认 `modelhub-static`；不可变；无需真实 StorageClass |
-| `mountOptions` | ≤32 项；默认追加 `ro` 并去掉 `rw`；已存在挂载不回溯 |
+| `mountOptions` | ≤32 项；默认追加 `ro` 并去掉 `rw`（未开启 `disableROMountOption` 时准入拒绝显式 `rw`）；已存在挂载不回溯 |
 | `disableROMountOption` | 驱动不接受 `ro` 时关闭追加 |
 | `source` | 必填且不可变，`csi` 与 `nfs` 二选一 |
 
-- `source.csi`：`driver`（必填）、`volumeHandleTemplate`（默认 `modelhub-{pool}-{namespace}`，必须含 `{namespace}` 以保证每个 Namespace 句柄唯一）、`fsType`、`volumeAttributes`、`nodePublishSecretRef`、`nodeStageSecretRef`（应指向算子 Namespace 中的只读凭据，kubelet 读取，租户无需访问）。
-- `source.nfs`：`server` 与 `path`（必须以 `/` 开头，指向 `published/`）。
+- `source.csi`：`driver`（必填）、`volumeHandleTemplate`（默认 `modelhub-{pool}-{namespace}`，必须含 `{namespace}` 以保证每个 Namespace 句柄唯一）、`fsType`、`volumeAttributes`、`nodePublishSecretRef`、`nodeStageSecretRef`（若设置则 `name` 与 `namespace` 均必填，应指向算子 Namespace 中的只读凭据，kubelet 读取，租户无需访问）。
+- `source.nfs`：`server` 与 `path`（必须为以 `/` 开头的规范绝对路径，不可含 `..`，指向 `published/`）。
 
 ### 投影出的资源
 
@@ -106,7 +106,7 @@ LoRA / Draft 模型必须设置 `baseModelRef: {name, version}`（指向 `FullWe
 
 - `poolRef` 必须指向存在、`Public`、未在删除中的池；`baseModelRef` 必须指向存在且为 `FullWeight` 的模型版本（基座版本未就绪仅告警）。
 - `artifactType`、`poolRef`、`baseModelRef`（含“有/无”）不可变；`spec.defaultVersion` 必须引用非 `Preparing` 版本。
-- 已 `Ready` 的版本不能删除（先改为 `Deprecated`），不能回退为 `Preparing`，`digest` 不能变化。
+- 已 `Ready` 的版本不能删除（先改为 `Deprecated`），不能回退为 `Preparing`，`digest` 不能变化，已标记的 `unsafeSerialization: true` 不能清除。
 - 模型不能把自己作为基座。
 
 ### status

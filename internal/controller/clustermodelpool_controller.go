@@ -19,18 +19,24 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"sync"
+	"sync/atomic"
 
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlpkg "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -40,6 +46,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/internal/naming"
 	"github.com/scclabs/modelhub/internal/projector"
 	"github.com/scclabs/modelhub/internal/selection"
 )
@@ -47,16 +54,21 @@ import (
 // PoolRefIndex indexes ClusterModels by spec.poolRef.
 const PoolRefIndex = "spec.poolRef"
 
-const maxFailedNamespaces = 20
+const (
+	maxFailedNamespaces      = 20
+	defaultProjectionWorkers = 16
+)
 
 // ClusterModelPoolReconciler projects pools into namespaces as shadow PV/PVC pairs.
 type ClusterModelPoolReconciler struct {
 	client.Client
 	// APIReader bypasses the label-filtered cache to inspect unmanaged objects.
-	APIReader client.Reader
-	Scheme    *runtime.Scheme
-	Recorder  recorder.EventRecorder
-	Excluded  selection.Excluded
+	APIReader               client.Reader
+	Scheme                  *runtime.Scheme
+	Recorder                recorder.EventRecorder
+	Excluded                selection.Excluded
+	MaxConcurrentReconciles int
+	ProjectionWorkers       int
 }
 
 // +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=clustermodelpools,verbs=get;list;watch;update;patch
@@ -98,81 +110,198 @@ func (r *ClusterModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, r.setStatus(ctx, pool, statusInput{err: err})
 	}
 
-	in := statusInput{}
+	pvcList := &corev1.PersistentVolumeClaimList{}
+	if err := r.List(ctx, pvcList, client.MatchingFields{PoolLabelIndex: pool.Name}); err != nil {
+		return ctrl.Result{}, err
+	}
+	pvList := &corev1.PersistentVolumeList{}
+	if err := r.List(ctx, pvList, client.MatchingFields{PoolLabelIndex: pool.Name}); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	tmpl := projector.ForPoolTemplate(pool)
+	existingPVCs := make(map[string]*corev1.PersistentVolumeClaim, len(pvcList.Items))
+	for i := range pvcList.Items {
+		pvc := &pvcList.Items[i]
+		if pvc.Name == tmpl.ClaimName && pvc.Labels[modelhubv1alpha1.LabelManaged] == modelhubv1alpha1.LabelManagedValue {
+			existingPVCs[pvc.Namespace] = pvc
+		}
+	}
+	existingPVs := make(map[string]*corev1.PersistentVolume, len(pvList.Items))
+	for i := range pvList.Items {
+		pv := &pvList.Items[i]
+		existingPVs[pv.Name] = pv
+	}
+
+	desiredSet := make(map[string]struct{}, len(desired))
+	var (
+		projected atomic.Int32
+		dirty     []string
+	)
 	for _, ns := range desired {
-		bound, err := r.ensureProjection(ctx, pool, ns)
-		if err != nil {
-			log.Error(err, "Failed to project pool", "namespace", ns)
-			r.Recorder.Eventf(pool, nil, corev1.EventTypeWarning, "ProjectionFailed", "Project",
-				"namespace %s: %v", ns, err)
-			in.failed = append(in.failed, ns)
+		desiredSet[ns] = struct{}{}
+		pvName := naming.PVName(pool.Name, ns)
+		pv := existingPVs[pvName]
+		pvc := existingPVCs[ns]
+		if pv != nil && pvc != nil && isSteadyProjection(pv, pvc, &tmpl, ns) {
+			if pvc.Status.Phase == corev1.ClaimBound {
+				projected.Add(1)
+			}
 			continue
 		}
-		if bound {
-			in.projected++
+		dirty = append(dirty, ns)
+	}
+
+	var (
+		mu     sync.Mutex
+		failed []string
+	)
+	if len(dirty) > 0 {
+		workers := r.ProjectionWorkers
+		if workers <= 0 {
+			workers = defaultProjectionWorkers
+		}
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(workers)
+		for _, ns := range dirty {
+			g.Go(func() error {
+				pvName := naming.PVName(pool.Name, ns)
+				bound, err := r.ensureProjection(gctx, &tmpl, ns, existingPVs[pvName], existingPVCs[ns])
+				if err != nil {
+					log.Error(err, "Failed to project pool", "namespace", ns)
+					r.Recorder.Eventf(pool, nil, corev1.EventTypeWarning, "ProjectionFailed", "Project",
+						"namespace %s: %v", ns, err)
+					mu.Lock()
+					failed = append(failed, ns)
+					mu.Unlock()
+					return nil
+				}
+				if bound {
+					projected.Add(1)
+				}
+				return nil
+			})
+		}
+		_ = g.Wait()
+		if len(failed) > 1 {
+			slices.Sort(failed)
 		}
 	}
 
-	if err := r.cleanupOrphans(ctx, pool.Name, desired); err != nil {
+	if err := r.cleanupOrphansFromLists(ctx, desiredSet, pvcList.Items, pvList.Items); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.setStatus(ctx, pool, in)
+	return ctrl.Result{}, r.setStatus(ctx, pool, statusInput{projected: projected.Load(), failed: failed})
 }
 
 // desiredNamespaces lists the namespaces the pool must be projected into.
 func (r *ClusterModelPoolReconciler) desiredNamespaces(ctx context.Context, pool *modelhubv1alpha1.ClusterModelPool) ([]string, error) {
-	nsList := &corev1.NamespaceList{}
-	if err := r.List(ctx, nsList); err != nil {
+	if pool.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic || pool.Spec.NamespaceSelector == nil {
+		return nil, nil
+	}
+	sel, err := selection.PoolSelector(pool)
+	if err != nil {
 		return nil, err
 	}
-	var out []string
+	nsList := &corev1.NamespaceList{}
+	if err := r.List(ctx, nsList, client.MatchingLabelsSelector{Selector: sel}); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(nsList.Items))
 	for i := range nsList.Items {
-		ok, err := selection.Selects(pool, &nsList.Items[i], r.Excluded)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			out = append(out, nsList.Items[i].Name)
+		ns := &nsList.Items[i]
+		if !r.Excluded.Has(ns.Name) && ns.DeletionTimestamp == nil {
+			out = append(out, ns.Name)
 		}
 	}
 	slices.Sort(out)
 	return out, nil
 }
 
+func hasManagedLabels(got map[string]string, pool, ns string) bool {
+	return len(got) == 3 &&
+		got[modelhubv1alpha1.LabelManaged] == modelhubv1alpha1.LabelManagedValue &&
+		got[modelhubv1alpha1.LabelPool] == pool &&
+		got[modelhubv1alpha1.LabelTargetNS] == ns
+}
+
+func pvSourceMatches(pv *corev1.PersistentVolume, tmpl *projector.PoolTemplate, ns string) bool {
+	switch {
+	case tmpl.CSI != nil:
+		c := pv.Spec.CSI
+		if c == nil || c.Driver != tmpl.CSI.Driver || !c.ReadOnly || c.FSType != tmpl.CSI.FSType {
+			return false
+		}
+		if c.VolumeHandle != naming.VolumeHandle(tmpl.VolumeHandleTemplate, tmpl.PoolName, ns) {
+			return false
+		}
+		if !maps.Equal(c.VolumeAttributes, tmpl.CSI.VolumeAttributes) {
+			return false
+		}
+		return equality.Semantic.DeepEqual(c.NodePublishSecretRef, tmpl.CSI.NodePublishSecretRef) &&
+			equality.Semantic.DeepEqual(c.NodeStageSecretRef, tmpl.CSI.NodeStageSecretRef)
+	case tmpl.NFS != nil:
+		n := pv.Spec.NFS
+		return n != nil && n.Server == tmpl.NFS.Server && n.Path == tmpl.NFS.Path && n.ReadOnly
+	default:
+		return false
+	}
+}
+
+func isSteadyProjection(pv *corev1.PersistentVolume, pvc *corev1.PersistentVolumeClaim, tmpl *projector.PoolTemplate, ns string) bool {
+	if !pv.DeletionTimestamp.IsZero() || !pvc.DeletionTimestamp.IsZero() {
+		return false
+	}
+	if pvc.Spec.VolumeName != pv.Name || !hasManagedLabels(pvc.Labels, tmpl.PoolName, ns) {
+		return false
+	}
+	if !hasManagedLabels(pv.Labels, tmpl.PoolName, ns) || !pvSourceMatches(pv, tmpl, ns) {
+		return false
+	}
+	if pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain ||
+		!slices.Equal(pv.Spec.MountOptions, tmpl.MountOptions) {
+		return false
+	}
+	ref := pv.Spec.ClaimRef
+	if ref == nil || ref.Namespace != ns || ref.Name != tmpl.ClaimName {
+		return false
+	}
+	if ref.UID != "" && pvc.UID != ref.UID {
+		return false
+	}
+	return true
+}
+
 // ensureProjection creates or repairs the shadow PV and PVC in ns and reports
 // whether the claim is bound.
-func (r *ClusterModelPoolReconciler) ensureProjection(ctx context.Context, pool *modelhubv1alpha1.ClusterModelPool, ns string) (bool, error) {
-	proj := projector.ForPool(pool, ns)
-	wantPV := proj.PersistentVolume()
-	wantPVC := proj.PersistentVolumeClaim()
-
-	pvc := &corev1.PersistentVolumeClaim{}
-	pvcErr := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: wantPVC.Name}, pvc)
-	if pvcErr != nil && !apierrors.IsNotFound(pvcErr) {
-		return false, pvcErr
-	}
-	pvcExists := pvcErr == nil
+func (r *ClusterModelPoolReconciler) ensureProjection(
+	ctx context.Context,
+	tmpl *projector.PoolTemplate,
+	ns string,
+	pv *corev1.PersistentVolume,
+	pvc *corev1.PersistentVolumeClaim,
+) (bool, error) {
+	pvName := naming.PVName(tmpl.PoolName, ns)
+	pvcExists := pvc != nil
 
 	// PV first: it is pre-bound to the claim by name.
-	pv := &corev1.PersistentVolume{}
-	if err := r.Get(ctx, types.NamespacedName{Name: wantPV.Name}, pv); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return false, err
-		}
+	if pv == nil {
+		wantPV := tmpl.PersistentVolume(ns)
 		if err := r.Create(ctx, wantPV); err != nil {
 			if apierrors.IsAlreadyExists(err) {
-				return false, fmt.Errorf("PersistentVolume %s exists and is not managed by modelhub", wantPV.Name)
+				return false, fmt.Errorf("PersistentVolume %s exists and is not managed by modelhub", pvName)
 			}
 			return false, err
 		}
-	} else if err := r.repairPV(ctx, pv, wantPV, pvc, pvcExists); err != nil {
+	} else if err := r.repairPV(ctx, pv, tmpl, ns, pvc, pvcExists); err != nil {
 		return false, err
 	}
 
 	if !pvcExists {
+		wantPVC := tmpl.PersistentVolumeClaim(ns)
 		if err := r.Create(ctx, wantPVC); err != nil {
 			if apierrors.IsAlreadyExists(err) {
-				return false, fmt.Errorf("PersistentVolumeClaim %s/%s exists and is not managed by modelhub", ns, wantPVC.Name)
+				return false, fmt.Errorf("PersistentVolumeClaim %s/%s exists and is not managed by modelhub", ns, tmpl.ClaimName)
 			}
 			return false, err
 		}
@@ -182,12 +311,12 @@ func (r *ClusterModelPoolReconciler) ensureProjection(ctx context.Context, pool 
 		// Still in use by pods; it is recreated once it is gone.
 		return false, nil
 	}
-	if pvc.Spec.VolumeName != wantPV.Name {
-		return false, fmt.Errorf("PersistentVolumeClaim %s/%s is bound to %q, expected %q", ns, pvc.Name, pvc.Spec.VolumeName, wantPV.Name)
+	if pvc.Spec.VolumeName != pvName {
+		return false, fmt.Errorf("PersistentVolumeClaim %s/%s is bound to %q, expected %q", ns, pvc.Name, pvc.Spec.VolumeName, pvName)
 	}
-	if !equality.Semantic.DeepEqual(pvc.Labels, wantPVC.Labels) {
+	if !hasManagedLabels(pvc.Labels, tmpl.PoolName, ns) {
 		patch := client.MergeFrom(pvc.DeepCopy())
-		pvc.Labels = wantPVC.Labels
+		pvc.Labels = tmpl.LabelsFor(ns)
 		if err := r.Patch(ctx, pvc, patch); err != nil {
 			return false, err
 		}
@@ -197,68 +326,92 @@ func (r *ClusterModelPoolReconciler) ensureProjection(ctx context.Context, pool 
 
 // repairPV fixes drift on mutable fields and re-arms a Released PV whose
 // claim was deleted, so a recreated claim can bind again.
-func (r *ClusterModelPoolReconciler) repairPV(ctx context.Context, pv, want *corev1.PersistentVolume,
-	pvc *corev1.PersistentVolumeClaim, pvcExists bool) error {
+func (r *ClusterModelPoolReconciler) repairPV(
+	ctx context.Context,
+	pv *corev1.PersistentVolume,
+	tmpl *projector.PoolTemplate,
+	ns string,
+	pvc *corev1.PersistentVolumeClaim,
+	pvcExists bool,
+) error {
 	if pv.Labels[modelhubv1alpha1.LabelManaged] != modelhubv1alpha1.LabelManagedValue {
 		return fmt.Errorf("PersistentVolume %s exists and is not managed by modelhub", pv.Name)
 	}
-	if !equality.Semantic.DeepEqual(pv.Spec.PersistentVolumeSource, want.Spec.PersistentVolumeSource) {
+	if !pvSourceMatches(pv, tmpl, ns) {
 		return fmt.Errorf("PersistentVolume %s has a different source; delete it to let modelhub recreate it", pv.Name)
 	}
 	if !pv.DeletionTimestamp.IsZero() {
 		return fmt.Errorf("PersistentVolume %s is being deleted", pv.Name)
 	}
 
+	labelsChanged := !hasManagedLabels(pv.Labels, tmpl.PoolName, ns)
+	optsChanged := !slices.Equal(pv.Spec.MountOptions, tmpl.MountOptions)
+	reclaimChanged := pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain
+	ref := pv.Spec.ClaimRef
+	refMissing := ref == nil || ref.Namespace != ns || ref.Name != tmpl.ClaimName
+	staleUID := !refMissing && ref.UID != "" && (!pvcExists || pvc.UID != ref.UID)
+
+	if !labelsChanged && !optsChanged && !reclaimChanged && !refMissing && !staleUID {
+		return nil
+	}
+
 	patch := client.MergeFrom(pv.DeepCopy())
-	changed := false
-	if !equality.Semantic.DeepEqual(pv.Labels, want.Labels) {
-		pv.Labels = want.Labels
-		changed = true
+	if labelsChanged {
+		pv.Labels = tmpl.LabelsFor(ns)
 	}
-	if !slices.Equal(pv.Spec.MountOptions, want.Spec.MountOptions) {
-		pv.Spec.MountOptions = want.Spec.MountOptions
-		changed = true
+	if optsChanged {
+		pv.Spec.MountOptions = slices.Clone(tmpl.MountOptions)
 	}
-	if pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
+	if reclaimChanged {
 		pv.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
-		changed = true
 	}
-	if ref := pv.Spec.ClaimRef; ref == nil || ref.Namespace != want.Spec.ClaimRef.Namespace || ref.Name != want.Spec.ClaimRef.Name {
-		pv.Spec.ClaimRef = want.Spec.ClaimRef.DeepCopy()
-		changed = true
-	} else if ref.UID != "" && (!pvcExists || pvc.UID != ref.UID) {
+	if refMissing {
+		pv.Spec.ClaimRef = &corev1.ObjectReference{
+			APIVersion: "v1",
+			Kind:       "PersistentVolumeClaim",
+			Namespace:  ns,
+			Name:       tmpl.ClaimName,
+		}
+	} else if staleUID {
 		// Released: the old claim is gone. Keep namespace/name so no other
 		// claim can grab the volume, drop the stale UID so the new one binds.
 		pv.Spec.ClaimRef.UID = ""
 		pv.Spec.ClaimRef.ResourceVersion = ""
-		changed = true
-	}
-	if !changed {
-		return nil
 	}
 	return r.Patch(ctx, pv, patch)
 }
 
 // cleanupOrphans deletes managed claims outside the desired namespaces and
 // then the volumes whose claims are gone.
-func (r *ClusterModelPoolReconciler) cleanupOrphans(ctx context.Context, pool string, desired []string) error {
-	log := logf.FromContext(ctx)
-	sel := client.MatchingLabels{
-		modelhubv1alpha1.LabelManaged: modelhubv1alpha1.LabelManagedValue,
-		modelhubv1alpha1.LabelPool:    pool,
-	}
-
+func (r *ClusterModelPoolReconciler) cleanupOrphans(ctx context.Context, pool string, desiredSet map[string]struct{}) error {
 	pvcs := &corev1.PersistentVolumeClaimList{}
-	if err := r.List(ctx, pvcs, sel); err != nil {
+	if err := r.List(ctx, pvcs, client.MatchingFields{PoolLabelIndex: pool}); err != nil {
 		return err
 	}
-	remaining := map[string]bool{}
-	for i := range pvcs.Items {
-		pvc := &pvcs.Items[i]
-		if slices.Contains(desired, pvc.Namespace) {
+	pvs := &corev1.PersistentVolumeList{}
+	if err := r.List(ctx, pvs, client.MatchingFields{PoolLabelIndex: pool}); err != nil {
+		return err
+	}
+	return r.cleanupOrphansFromLists(ctx, desiredSet, pvcs.Items, pvs.Items)
+}
+
+func (r *ClusterModelPoolReconciler) cleanupOrphansFromLists(
+	ctx context.Context,
+	desiredSet map[string]struct{},
+	pvcs []corev1.PersistentVolumeClaim,
+	pvs []corev1.PersistentVolume,
+) error {
+	log := logf.FromContext(ctx)
+	remaining := map[string]struct{}{}
+	for i := range pvcs {
+		pvc := &pvcs[i]
+		if pvc.Labels[modelhubv1alpha1.LabelManaged] != modelhubv1alpha1.LabelManagedValue {
 			continue
 		}
-		remaining[pvc.Namespace] = true
+		if _, ok := desiredSet[pvc.Namespace]; ok {
+			continue
+		}
+		remaining[pvc.Namespace] = struct{}{}
 		if !pvc.DeletionTimestamp.IsZero() {
 			continue
 		}
@@ -269,14 +422,16 @@ func (r *ClusterModelPoolReconciler) cleanupOrphans(ctx context.Context, pool st
 		log.Info("Deleted shadow PersistentVolumeClaim", "namespace", pvc.Namespace, "name", pvc.Name)
 	}
 
-	pvs := &corev1.PersistentVolumeList{}
-	if err := r.List(ctx, pvs, sel); err != nil {
-		return err
-	}
-	for i := range pvs.Items {
-		pv := &pvs.Items[i]
+	for i := range pvs {
+		pv := &pvs[i]
+		if pv.Labels[modelhubv1alpha1.LabelManaged] != modelhubv1alpha1.LabelManagedValue {
+			continue
+		}
 		ns := pv.Labels[modelhubv1alpha1.LabelTargetNS]
-		if slices.Contains(desired, ns) || remaining[ns] || !pv.DeletionTimestamp.IsZero() {
+		if _, ok := desiredSet[ns]; ok {
+			continue
+		}
+		if _, kept := remaining[ns]; kept || !pv.DeletionTimestamp.IsZero() {
 			continue
 		}
 		if err := r.Delete(ctx, pv); client.IgnoreNotFound(err) != nil {
@@ -298,8 +453,8 @@ func (r *ClusterModelPoolReconciler) reconcileDelete(ctx context.Context, pool *
 	}
 	if n := len(models.Items); n > 0 {
 		names := make([]string, 0, n)
-		for _, d := range models.Items {
-			names = append(names, d.Name)
+		for i := range models.Items {
+			names = append(names, models.Items[i].Name)
 		}
 		slices.Sort(names)
 		return ctrl.Result{}, r.patchConditions(ctx, pool, metav1.Condition{
@@ -314,7 +469,7 @@ func (r *ClusterModelPoolReconciler) reconcileDelete(ctx context.Context, pool *
 		return ctrl.Result{}, err
 	}
 	pvcs := &corev1.PersistentVolumeClaimList{}
-	if err := r.List(ctx, pvcs, client.MatchingLabels{modelhubv1alpha1.LabelPool: pool.Name}); err != nil {
+	if err := r.List(ctx, pvcs, client.MatchingFields{PoolLabelIndex: pool.Name}); err != nil {
 		return ctrl.Result{}, err
 	}
 	if len(pvcs.Items) > 0 {
@@ -339,14 +494,10 @@ type statusInput struct {
 }
 
 func (r *ClusterModelPoolReconciler) setStatus(ctx context.Context, pool *modelhubv1alpha1.ClusterModelPool, in statusInput) error {
-	base := pool.DeepCopy()
-	pool.Status.ObservedGeneration = pool.Generation
-	pool.Status.ProjectedNamespaces = in.projected
 	failed := in.failed
 	if len(failed) > maxFailedNamespaces {
 		failed = failed[:maxFailedNamespaces]
 	}
-	pool.Status.FailedNamespaces = failed
 
 	ready := metav1.Condition{Type: modelhubv1alpha1.PoolConditionReady, ObservedGeneration: pool.Generation}
 	degraded := metav1.Condition{Type: modelhubv1alpha1.PoolConditionDegraded, ObservedGeneration: pool.Generation}
@@ -362,16 +513,45 @@ func (r *ClusterModelPoolReconciler) setStatus(ctx context.Context, pool *modelh
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionTrue, "Projected", "all selected namespaces are projected"
 		degraded.Status, degraded.Reason, degraded.Message = metav1.ConditionFalse, "Projected", ""
 	}
+
+	if !poolStatusChanged(&pool.Status, pool.Generation, in.projected, failed, ready, degraded) {
+		return in.err
+	}
+
+	base := pool.DeepCopy()
+	pool.Status.ObservedGeneration = pool.Generation
+	pool.Status.ProjectedNamespaces = in.projected
+	pool.Status.FailedNamespaces = failed
 	meta.SetStatusCondition(&pool.Status.Conditions, ready)
 	meta.SetStatusCondition(&pool.Status.Conditions, degraded)
 	meta.RemoveStatusCondition(&pool.Status.Conditions, modelhubv1alpha1.PoolConditionDeletionBlocked)
-	if equality.Semantic.DeepEqual(base.Status, pool.Status) {
-		return in.err
-	}
 	if err := r.Status().Patch(ctx, pool, client.MergeFrom(base)); err != nil {
 		return err
 	}
 	return in.err
+}
+
+func poolStatusChanged(
+	st *modelhubv1alpha1.ClusterModelPoolStatus,
+	gen int64,
+	projected int32,
+	failed []string,
+	ready, degraded metav1.Condition,
+) bool {
+	if st.ObservedGeneration != gen || st.ProjectedNamespaces != projected || !slices.Equal(st.FailedNamespaces, failed) {
+		return true
+	}
+	if meta.FindStatusCondition(st.Conditions, modelhubv1alpha1.PoolConditionDeletionBlocked) != nil {
+		return true
+	}
+	for _, want := range []metav1.Condition{ready, degraded} {
+		cur := meta.FindStatusCondition(st.Conditions, want.Type)
+		if cur == nil || cur.Status != want.Status || cur.Reason != want.Reason ||
+			cur.Message != want.Message || cur.ObservedGeneration != want.ObservedGeneration {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *ClusterModelPoolReconciler) patchConditions(ctx context.Context, pool *modelhubv1alpha1.ClusterModelPool, c metav1.Condition) error {
@@ -386,15 +566,41 @@ func (r *ClusterModelPoolReconciler) patchConditions(ctx context.Context, pool *
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ClusterModelPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	allPools := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+	affectedPools := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		ns, ok := obj.(*corev1.Namespace)
+		if !ok {
+			return nil
+		}
+		if r.Excluded.Has(ns.Name) {
+			return nil
+		}
+		seen := map[string]struct{}{}
+		// Any pool already projected into this namespace must reconcile (e.g. label removal or ns deletion).
+		pvcs := &corev1.PersistentVolumeClaimList{}
+		if err := mgr.GetClient().List(ctx, pvcs, client.InNamespace(ns.Name)); err == nil {
+			for i := range pvcs.Items {
+				if p := pvcs.Items[i].Labels[modelhubv1alpha1.LabelPool]; p != "" {
+					seen[p] = struct{}{}
+				}
+			}
+		}
 		pools := &modelhubv1alpha1.ClusterModelPoolList{}
 		if err := mgr.GetClient().List(ctx, pools); err != nil {
 			logf.FromContext(ctx).Error(err, "Failed to list ClusterModelPools")
 			return nil
 		}
-		reqs := make([]reconcile.Request, 0, len(pools.Items))
-		for _, p := range pools.Items {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
+		for i := range pools.Items {
+			p := &pools.Items[i]
+			if _, ok := seen[p.Name]; ok {
+				continue
+			}
+			if sel, err := selection.PoolSelector(p); err == nil && sel.Matches(labels.Set(ns.Labels)) {
+				seen[p.Name] = struct{}{}
+			}
+		}
+		reqs := make([]reconcile.Request, 0, len(seen))
+		for p := range seen {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: p}})
 		}
 		return reqs
 	})
@@ -410,18 +616,79 @@ func (r *ClusterModelPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return nil
 	})
-	managed := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetLabels()[modelhubv1alpha1.LabelManaged] == modelhubv1alpha1.LabelManagedValue
-	})
 
+	concurrency := r.MaxConcurrentReconciles
+	if concurrency <= 0 {
+		concurrency = 2
+	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&modelhubv1alpha1.ClusterModelPool{}).
-		Watches(&corev1.Namespace{}, allPools, builder.WithPredicates(namespaceChanged())).
-		Watches(&corev1.PersistentVolume{}, byPoolLabel, builder.WithPredicates(managed)).
-		Watches(&corev1.PersistentVolumeClaim{}, byPoolLabel, builder.WithPredicates(managed)).
-		Watches(&modelhubv1alpha1.ClusterModel{}, byPoolRef).
+		For(&modelhubv1alpha1.ClusterModelPool{}, builder.WithPredicates(specOrDeletingPredicate())).
+		Watches(&corev1.Namespace{}, affectedPools, builder.WithPredicates(namespaceChanged())).
+		Watches(&corev1.PersistentVolume{}, byPoolLabel, builder.WithPredicates(managedPVChanged())).
+		Watches(&corev1.PersistentVolumeClaim{}, byPoolLabel, builder.WithPredicates(managedPVCChanged())).
+		Watches(&modelhubv1alpha1.ClusterModel{}, byPoolRef, builder.WithPredicates(deleteOnlyPredicate())).
+		WithOptions(ctrlpkg.Options{MaxConcurrentReconciles: concurrency}).
 		Named("clustermodelpool").
 		Complete(r)
+}
+
+func isManaged(obj client.Object) bool {
+	return obj.GetLabels()[modelhubv1alpha1.LabelManaged] == modelhubv1alpha1.LabelManagedValue
+}
+
+func managedPVChanged() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return isManaged(e.Object) },
+		DeleteFunc: func(e event.DeleteEvent) bool { return isManaged(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			if !isManaged(e.ObjectOld) && !isManaged(e.ObjectNew) {
+				return false
+			}
+			oldPV, ok1 := e.ObjectOld.(*corev1.PersistentVolume)
+			newPV, ok2 := e.ObjectNew.(*corev1.PersistentVolume)
+			if !ok1 || !ok2 {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(oldPV.Labels, newPV.Labels) ||
+				oldPV.DeletionTimestamp.IsZero() != newPV.DeletionTimestamp.IsZero() ||
+				!slices.Equal(oldPV.Spec.MountOptions, newPV.Spec.MountOptions) ||
+				oldPV.Spec.PersistentVolumeReclaimPolicy != newPV.Spec.PersistentVolumeReclaimPolicy ||
+				!equality.Semantic.DeepEqual(oldPV.Spec.ClaimRef, newPV.Spec.ClaimRef) ||
+				!equality.Semantic.DeepEqual(oldPV.Spec.PersistentVolumeSource, newPV.Spec.PersistentVolumeSource)
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+func managedPVCChanged() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return isManaged(e.Object) },
+		DeleteFunc: func(e event.DeleteEvent) bool { return isManaged(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			if !isManaged(e.ObjectOld) && !isManaged(e.ObjectNew) {
+				return false
+			}
+			oldPVC, ok1 := e.ObjectOld.(*corev1.PersistentVolumeClaim)
+			newPVC, ok2 := e.ObjectNew.(*corev1.PersistentVolumeClaim)
+			if !ok1 || !ok2 {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(oldPVC.Labels, newPVC.Labels) ||
+				oldPVC.DeletionTimestamp.IsZero() != newPVC.DeletionTimestamp.IsZero() ||
+				oldPVC.Spec.VolumeName != newPVC.Spec.VolumeName ||
+				oldPVC.Status.Phase != newPVC.Status.Phase
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+func deleteOnlyPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 // namespaceChanged only passes namespace events that can change selection.

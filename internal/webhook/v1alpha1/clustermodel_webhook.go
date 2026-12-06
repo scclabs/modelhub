@@ -56,7 +56,8 @@ func (v *ClusterModelValidator) ValidateUpdate(_ context.Context, oldObj, newObj
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
-	for _, old := range oldObj.Spec.Versions {
+	for i := range oldObj.Spec.Versions {
+		old := &oldObj.Spec.Versions[i]
 		if !old.Mountable() {
 			continue
 		}
@@ -72,6 +73,9 @@ func (v *ClusterModelValidator) ValidateUpdate(_ context.Context, oldObj, newObj
 		}
 		if old.Digest != "" && cur.Digest != old.Digest {
 			return nil, fmt.Errorf("version %q digest cannot change once published", old.Version)
+		}
+		if old.UnsafeSerialization && !cur.UnsafeSerialization {
+			return nil, fmt.Errorf("version %q unsafeSerialization cannot be cleared once published", old.Version)
 		}
 	}
 	return nil, nil

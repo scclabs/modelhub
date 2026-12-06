@@ -160,3 +160,80 @@ func TestSelect(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestDownloadStripsTokenOnCrossHostRedirect(t *testing.T) {
+	var cdnAuth atomic.Value
+	cdnAuth.Store("")
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnAuth.Store(r.Header.Get("Authorization"))
+		_, _ = fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer cdn.Close()
+
+	var hubAuth atomic.Value
+	hubAuth.Store("")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/models/org/repo/revision/main", func(w http.ResponseWriter, r *http.Request) {
+		hubAuth.Store(r.Header.Get("Authorization"))
+		_, _ = fmt.Fprint(w, `{"sha":"abc123"}`)
+	})
+	mux.HandleFunc("/api/models/org/repo/tree/abc123", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"type": "file", "path": "config.json", "size": 11},
+		})
+	})
+	mux.HandleFunc("/org/repo/resolve/abc123/config.json", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, cdn.URL+"/presigned/config.json", http.StatusFound)
+	})
+	hubSrv := httptest.NewServer(mux)
+	defer hubSrv.Close()
+
+	out := t.TempDir()
+	_, err := Download(context.Background(), Options{
+		RepoID: "org/repo", Endpoint: hubSrv.URL, Token: "hf_secret_token", OutDir: out,
+	})
+	if err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if hubAuth.Load() != "Bearer hf_secret_token" {
+		t.Fatalf("expected hub to receive bearer token, got %q", hubAuth.Load())
+	}
+	if got := cdnAuth.Load().(string); got != "" {
+		t.Fatalf("bearer token leaked on cross-host redirect: %q", got)
+	}
+}
+
+func TestDownloadSecurityValidations(t *testing.T) {
+	for _, badRepo := range []string{"", "../evil", "org/../repo", "org/repo?admin=1", "/org/repo", "org/repo#frag"} {
+		if _, err := Download(context.Background(), Options{RepoID: badRepo, OutDir: t.TempDir()}); err == nil {
+			t.Errorf("RepoID %q should be rejected", badRepo)
+		}
+	}
+	if _, err := Download(context.Background(), Options{
+		RepoID: "org/repo", Endpoint: "file:///etc/passwd", OutDir: t.TempDir(),
+	}); err == nil {
+		t.Fatal("non-http endpoint scheme should be rejected")
+	}
+
+	// Symlink inside OutDir must be refused.
+	files := map[string]string{"config.json": `{"a":1}`}
+	var gets atomic.Int32
+	srv := fakeHF(t, files, nil, &gets)
+	defer srv.Close()
+
+	out := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "pwned")
+	if err := os.Symlink(outside, filepath.Join(out, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Download(context.Background(), Options{RepoID: "org/repo", Endpoint: srv.URL, OutDir: out}); err == nil {
+		t.Fatal("symlink target inside OutDir must be refused")
+	}
+
+	// Oversized response past advertised f.Size must fail.
+	srvOver := fakeHF(t, map[string]string{"config.json": "1234"}, map[string]string{"config.json": strings.Repeat("A", 1024)}, &gets)
+	defer srvOver.Close()
+	if _, err := Download(context.Background(), Options{RepoID: "org/repo", Endpoint: srvOver.URL, OutDir: t.TempDir()}); err == nil {
+		t.Fatal("oversized server response must fail size check")
+	}
+}

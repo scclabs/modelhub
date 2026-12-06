@@ -69,9 +69,33 @@ func Selects(pool *modelhubv1alpha1.ClusterModelPool, ns *corev1.Namespace, excl
 	if excluded.Has(ns.Name) || ns.DeletionTimestamp != nil {
 		return false, nil
 	}
+	s := pool.Spec.NamespaceSelector
+	if s == nil {
+		return false, nil
+	}
+	if len(s.MatchExpressions) == 0 {
+		for k, v := range s.MatchLabels {
+			if got, ok := ns.Labels[k]; !ok || got != v {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
 	sel, err := PoolSelector(pool)
 	if err != nil {
 		return false, err
 	}
 	return sel.Matches(labels.Set(ns.Labels)), nil
+}
+
+// SelectsWithSelector reports whether a public pool with a pre-parsed
+// selector should be projected into ns. Terminating namespaces are never selected.
+func SelectsWithSelector(pool *modelhubv1alpha1.ClusterModelPool, ns *corev1.Namespace, excluded Excluded, sel labels.Selector) bool {
+	if pool.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic {
+		return false
+	}
+	if excluded.Has(ns.Name) || ns.DeletionTimestamp != nil {
+		return false
+	}
+	return sel.Matches(labels.Set(ns.Labels))
 }

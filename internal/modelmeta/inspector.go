@@ -17,6 +17,7 @@ limitations under the License.
 package modelmeta
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -49,9 +50,11 @@ type WeightFile struct {
 	AbsPath               string
 	Size                  int64
 	SafetensorsHeaderSize int64
+	TotalParams           int64
+	PrimaryDtype          string
 }
 
-// ConfigFile describes a small config/tokenizer/metadata file packed into tar+zstd.
+// ConfigFile describes a small config, tokenizer, or metadata file in a model directory.
 type ConfigFile struct {
 	RelPath string
 	AbsPath string
@@ -225,23 +228,50 @@ func recordWeightFile(
 		}
 		res.UnsafeSerialization = true
 	}
-	var hdrSize int64
+	var hdrSize, totalParams int64
+	var primaryDtype string
 	if strings.HasSuffix(strings.ToLower(relSlash), ".safetensors") {
-		hs, _, _, err := InspectSafetensorsFile(resolved)
+		hs, p, dt, err := InspectSafetensorsFile(resolved)
 		if err != nil {
 			return fmt.Errorf("invalid safetensors file %q: %w", relSlash, err)
 		}
-		hdrSize = hs
+		hdrSize, totalParams, primaryDtype = hs, p, dt
 	}
 	res.WeightFiles = append(res.WeightFiles, WeightFile{
 		RelPath:               relSlash,
 		AbsPath:               resolved,
 		Size:                  size,
 		SafetensorsHeaderSize: hdrSize,
+		TotalParams:           totalParams,
+		PrimaryDtype:          primaryDtype,
 	})
 	res.WeightSizeBytes += size
 	res.TotalSizeBytes += size
 	return nil
+}
+
+const maxConfigFileBytes = 16 * 1024 * 1024
+
+func readRegularFileWithin(dir, name string) ([]byte, error) {
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	target := filepath.Join(realDir, name)
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(realDir, resolved)
+	if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return nil, fmt.Errorf("security violation: path %q escapes model root", name)
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, maxConfigFileBytes))
 }
 
 // PopulateMetadataFromDir parses config.json, tokenizer_config.json, adapter_config.json, and weight stats.
@@ -254,12 +284,12 @@ func PopulateMetadataFromDir(dir string, artifactType modelhubv1alpha1.ArtifactT
 	res.ServingProfile.SerializationFormat = detectSerializationFormat(res.WeightFiles)
 
 	// Read config.json if present.
-	if raw, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
+	if raw, err := readRegularFileWithin(dir, "config.json"); err == nil {
 		ParseModelConfigJSON(raw, res.ServingProfile)
 	}
 
 	// Read tokenizer_config.json or chat_template.jinja.
-	if raw, err := os.ReadFile(filepath.Join(dir, "tokenizer_config.json")); err == nil {
+	if raw, err := readRegularFileWithin(dir, "tokenizer_config.json"); err == nil {
 		var tok map[string]any
 		if json.Unmarshal(raw, &tok) == nil {
 			if ct, ok := tok["chat_template"]; ok && ct != nil && ct != "" {
@@ -267,12 +297,12 @@ func PopulateMetadataFromDir(dir string, artifactType modelhubv1alpha1.ArtifactT
 			}
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "chat_template.jinja")); err == nil {
+	if _, err := readRegularFileWithin(dir, "chat_template.jinja"); err == nil {
 		res.ServingProfile.HasChatTemplate = true
 	}
 
 	// Check LoRA adapter_config.json.
-	if raw, err := os.ReadFile(filepath.Join(dir, "adapter_config.json")); err == nil {
+	if raw, err := readRegularFileWithin(dir, "adapter_config.json"); err == nil {
 		lora, baseArch := ParseAdapterConfigJSON(raw)
 		res.LoRASpec = lora
 		if res.ServingProfile.Architecture == "" && baseArch != "" {
@@ -363,47 +393,85 @@ func InspectSafetensorsFile(path string) (int64, int64, string, error) {
 	}
 	defer func() { _ = f.Close() }()
 
+	st, err := f.Stat()
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if st.Size() < 8 {
+		return 0, 0, "", fmt.Errorf("safetensors file too small (%d bytes)", st.Size())
+	}
+
 	var lenBuf [8]byte
 	if _, err := io.ReadFull(f, lenBuf[:]); err != nil {
 		return 0, 0, "", fmt.Errorf("read safetensors header length: %w", err)
 	}
 	headerLen := binary.LittleEndian.Uint64(lenBuf[:])
-	if headerLen == 0 || headerLen > 64*1024*1024 {
+	if headerLen == 0 || headerLen > 64*1024*1024 || headerLen > uint64(st.Size()-8) {
 		return 0, 0, "", fmt.Errorf("implausible safetensors header length %d", headerLen)
 	}
 	hdrBytes := make([]byte, headerLen)
 	if _, err := io.ReadFull(f, hdrBytes); err != nil {
 		return 0, 0, "", fmt.Errorf("read safetensors header JSON: %w", err)
 	}
-	var hdr map[string]json.RawMessage
-	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
+
+	dec := json.NewDecoder(bytes.NewReader(hdrBytes))
+	tok, err := dec.Token()
+	if err != nil {
 		return 0, 0, "", fmt.Errorf("parse safetensors header JSON: %w", err)
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return 0, 0, "", errors.New("parse safetensors header JSON: expected object")
 	}
 
 	var totalParams int64
 	dtypeCounts := map[string]int64{}
-	for name, rawMeta := range hdr {
+	var tm struct {
+		DType string  `json:"dtype"`
+		Shape []int64 `json:"shape"`
+	}
+	var discard json.RawMessage
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return 0, 0, "", fmt.Errorf("parse safetensors header JSON: %w", err)
+		}
+		name, ok := keyTok.(string)
+		if !ok {
+			return 0, 0, "", errors.New("parse safetensors header JSON: expected string key")
+		}
 		if name == "__metadata__" {
+			if err := dec.Decode(&discard); err != nil {
+				return 0, 0, "", fmt.Errorf("parse safetensors header JSON: %w", err)
+			}
 			continue
 		}
-		var tm struct {
-			DType string  `json:"dtype"`
-			Shape []int64 `json:"shape"`
-		}
-		if err := json.Unmarshal(rawMeta, &tm); err != nil {
+		tm.DType = ""
+		tm.Shape = tm.Shape[:0]
+		if err := dec.Decode(&tm); err != nil {
 			continue
 		}
 		elems := int64(1)
+		validShape := len(tm.Shape) > 0
 		for _, dim := range tm.Shape {
+			if dim < 0 {
+				validShape = false
+				break
+			}
+			if dim > 0 && elems > math.MaxInt64/dim {
+				return 0, 0, "", fmt.Errorf("safetensors tensor %q shape overflows int64", name)
+			}
 			elems *= dim
 		}
-		if len(tm.Shape) == 0 {
+		if !validShape {
 			elems = 0
 		}
 		totalParams += elems
 		if tm.DType != "" {
 			dtypeCounts[tm.DType] += elems
 		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return 0, 0, "", fmt.Errorf("parse safetensors header JSON: %w", err)
 	}
 
 	primaryDtype := ""
@@ -433,6 +501,13 @@ func FinalizeServingProfile(
 	var totalParams int64
 	var primaryDtype string
 	for _, w := range weights {
+		if w.TotalParams > 0 || w.PrimaryDtype != "" {
+			totalParams += w.TotalParams
+			if primaryDtype == "" && w.PrimaryDtype != "" {
+				primaryDtype = w.PrimaryDtype
+			}
+			continue
+		}
 		if w.AbsPath != "" && strings.HasSuffix(strings.ToLower(w.RelPath), ".safetensors") {
 			_, p, dt, err := InspectSafetensorsFile(w.AbsPath)
 			if err == nil {
@@ -482,8 +557,7 @@ func FinalizeServingProfile(
 }
 
 func verifySafetensorsIndex(root string, weights []WeightFile) error {
-	indexPath := filepath.Join(root, "model.safetensors.index.json")
-	raw, err := os.ReadFile(indexPath)
+	raw, err := readRegularFileWithin(root, "model.safetensors.index.json")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil

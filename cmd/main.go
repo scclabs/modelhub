@@ -27,15 +27,11 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"github.com/open-policy-agent/cert-controller/pkg/rotator"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -71,6 +67,10 @@ type options struct {
 	certRotation                     bool
 	certSecret, certServiceName      string
 	mutatingWebhook, validatingHooks string
+	kubeAPIQPS                       float64
+	kubeAPIBurst                     int
+	poolConcurrency                  int
+	modelConcurrency                 int
 }
 
 func main() {
@@ -94,6 +94,10 @@ func main() {
 		"MutatingWebhookConfiguration to inject the CA into.")
 	flag.StringVar(&o.validatingHooks, "validating-webhook-configuration", "modelhub-validating",
 		"ValidatingWebhookConfiguration to inject the CA into.")
+	flag.Float64Var(&o.kubeAPIQPS, "kube-api-qps", 100, "QPS limit for Kubernetes API requests.")
+	flag.IntVar(&o.kubeAPIBurst, "kube-api-burst", 200, "Burst limit for Kubernetes API requests.")
+	flag.IntVar(&o.poolConcurrency, "pool-concurrency", 2, "Max concurrent reconciles for ClusterModelPool.")
+	flag.IntVar(&o.modelConcurrency, "model-concurrency", 4, "Max concurrent reconciles for ClusterModel.")
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -118,8 +122,15 @@ func run(o options) error {
 		metricsOpts.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	managed := labels.SelectorFromSet(labels.Set{modelhubv1alpha1.LabelManaged: modelhubv1alpha1.LabelManagedValue})
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	cfg := ctrl.GetConfigOrDie()
+	if o.kubeAPIQPS > 0 {
+		cfg.QPS = float32(o.kubeAPIQPS)
+	}
+	if o.kubeAPIBurst > 0 {
+		cfg.Burst = o.kubeAPIBurst
+	}
+
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme,
 		Metrics: metricsOpts,
 		WebhookServer: webhook.NewServer(webhook.Options{
@@ -128,11 +139,7 @@ func run(o options) error {
 		HealthProbeBindAddress: o.probeAddr,
 		LeaderElection:         o.enableLeaderElection,
 		LeaderElectionID:       "modelhub.scclabs.dev",
-		// Only modelhub's own volumes are cached; the cluster may hold many more.
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.PersistentVolume{}:      {Label: managed},
-			&corev1.PersistentVolumeClaim{}: {Label: managed},
-		}},
+		Cache:                  controller.CacheOptions(),
 	})
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
@@ -140,20 +147,22 @@ func run(o options) error {
 
 	ctx := ctrl.SetupSignalHandler()
 	if err := controller.IndexFields(ctx, mgr); err != nil {
-		return fmt.Errorf("index poolRef: %w", err)
+		return fmt.Errorf("index fields: %w", err)
 	}
 	if err := (&controller.ClusterModelPoolReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
-		Recorder:  mgr.GetEventRecorder("modelhub-controller"),
-		Excluded:  excluded,
+		Client:                  mgr.GetClient(),
+		APIReader:               mgr.GetAPIReader(),
+		Scheme:                  mgr.GetScheme(),
+		Recorder:                mgr.GetEventRecorder("modelhub-controller"),
+		Excluded:                excluded,
+		MaxConcurrentReconciles: o.poolConcurrency,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup clustermodelpool controller: %w", err)
 	}
 	if err := (&controller.ClusterModelReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:                  mgr.GetClient(),
+		Scheme:                  mgr.GetScheme(),
+		MaxConcurrentReconciles: o.modelConcurrency,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup clustermodel controller: %w", err)
 	}

@@ -10,7 +10,7 @@
 | `ClusterModelReconciler` | 解析模型的 `poolRef` 与 `baseModelRef`，统计可挂载版本，写入 `Ready` / `PoolResolved` / `BaseModelResolved` 条件 |
 | Pod Mutating Webhook | 读取 `modelhub.scclabs.dev/mounts` 注解，注入只读 PVC Volume、按 `subPath` 的只读挂载与环境变量；不创建任何对象，Shadow PVC 尚未投影时 Pod 保持 Pending |
 | 准入 Webhook | 校验 `ClusterModelPool` / `ClusterModel` 的字段组合、池引用、基座引用与版本不可变规则 |
-| `ValidatingAdmissionPolicy` | 拒绝租户修改/删除受管 PV/PVC，或抢占 `modelhub-pool-*` 名称 |
+| `ValidatingAdmissionPolicy` | 拒绝租户修改/删除受管 PV/PVC、抢占 `modelhub-pool-*` / `pv-modelhub-*` 名称，以及非只读挂载受管 Shadow PVC 的 Pod |
 | `modelhub-publish` | 从 HuggingFace / ModelScope 断点续传下载到 `staging/`，严格预检、计算摘要、可选硬链接去重，原子 `rename` 到 `published/`，维护 `current` 软链并回写 `ClusterModel` |
 
 ### 可见性边界与只读防线
@@ -52,8 +52,8 @@ metadata:
 | `name` | `ClusterModel` 名；与 `pool` 二选一 |
 | `version` | 省略时用 `spec.defaultVersion`；不能是 `current`；不能与 `pool` 同时出现 |
 | `pool` | 挂载整个池根目录；`*` 表示当前 Namespace 可见的全部公共池 |
-| `mountPath` | 必填绝对路径，必须 `path.Clean` 后不变，不含 `\`、`:`、NUL，且不能是 `/`、`/bin`、`/etc` 等系统路径 |
-| `containerNames` | 限定注入容器；为空注入全部普通容器，initContainer 只有显式列出才注入 |
+| `mountPath` | 必填绝对路径，必须 `path.Clean` 后不变，不含 `\`、`:`、NUL，且不能落在 `/`、`/bin`、`/etc`、`/usr`、`/var/run` 等系统路径或其子路径下 |
+| `containerNames` | 限定注入容器（不可为空或重复）；为空注入全部普通容器，initContainer 只有显式列出才注入 |
 
 ### 注入结果
 
@@ -64,7 +64,7 @@ metadata:
 
 ### 拒绝与告警规则
 
-- **会拒绝的情况**：模型不存在、无 `defaultVersion`、版本不存在、版本为 `Preparing`、池不存在/非 `Public`/删除中/未被 `namespaceSelector` 选中、Namespace 被排除、挂载路径重叠（含与容器已有挂载重叠）、同一模型或环境变量重复、`containerNames` 找不到容器、LoRA 与所挂载基座版本不一致。
+- **会拒绝的情况**：模型不存在、无 `defaultVersion`、版本不存在、版本为 `Preparing`、池不存在/非 `Public`/删除中/未被 `namespaceSelector` 选中、Namespace 被排除、挂载路径重叠（含与容器已有挂载重叠）、同一模型或环境变量重复、`containerNames` 找不到或重复、LoRA 与所挂载基座版本不一致、创建时预填 `injected`/`resolved` 注解、或直接挂载受管 PVC 但未设 `readOnly: true`。
 - **只给告警的情况**：基座未挂载、`Deprecated` 版本、pickle 权重。
 
 Webhook 只在 Pod 带 `mounts` 注解时触发（`matchConditions`），排除 Namespace 不经过 Webhook，`failurePolicy: Fail`，`sideEffects: None`，默认超时 5 秒。

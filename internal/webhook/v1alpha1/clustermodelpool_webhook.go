@@ -19,6 +19,8 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"path"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -69,8 +71,36 @@ func validatePool(p *modelhubv1alpha1.ClusterModelPool) error {
 			return fmt.Errorf("spec.namespaceSelector: %w", err)
 		}
 	}
-	if c := p.Spec.Source.CSI; c != nil && naming.UnknownPlaceholder(c.VolumeHandleTemplate) {
-		return fmt.Errorf("spec.source.csi.volumeHandleTemplate %q: only {pool} and {namespace} are supported", c.VolumeHandleTemplate)
+	if c := p.Spec.Source.CSI; c != nil {
+		if naming.UnknownPlaceholder(c.VolumeHandleTemplate) {
+			return fmt.Errorf("spec.source.csi.volumeHandleTemplate %q: only {pool} and {namespace} are supported", c.VolumeHandleTemplate)
+		}
+		if c.NodePublishSecretRef != nil && (c.NodePublishSecretRef.Name == "" || c.NodePublishSecretRef.Namespace == "") {
+			return fmt.Errorf("spec.source.csi.nodePublishSecretRef must specify both name and namespace")
+		}
+		if c.NodeStageSecretRef != nil && (c.NodeStageSecretRef.Name == "" || c.NodeStageSecretRef.Namespace == "") {
+			return fmt.Errorf("spec.source.csi.nodeStageSecretRef must specify both name and namespace")
+		}
+	}
+	if nfs := p.Spec.Source.NFS; nfs != nil {
+		if strings.TrimSpace(nfs.Server) == "" {
+			return fmt.Errorf("spec.source.nfs.server must not be empty")
+		}
+		if nfs.Path == "" || !strings.HasPrefix(nfs.Path, "/") || path.Clean(nfs.Path) != nfs.Path || strings.ContainsAny(nfs.Path, "\x00\\") {
+			return fmt.Errorf("spec.source.nfs.path %q must be a clean absolute path", nfs.Path)
+		}
+	}
+	for _, raw := range p.Spec.MountOptions {
+		if strings.ContainsAny(raw, "\x00\r\n") {
+			return fmt.Errorf("spec.mountOptions contains invalid control characters")
+		}
+		if !p.Spec.DisableROMountOption {
+			for tok := range strings.SplitSeq(raw, ",") {
+				if strings.TrimSpace(tok) == "rw" {
+					return fmt.Errorf("spec.mountOptions cannot include \"rw\" on a read-only pool")
+				}
+			}
+		}
 	}
 	if p.Spec.Capacity.Sign() <= 0 {
 		return fmt.Errorf("spec.capacity must be positive")

@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sync/errgroup"
@@ -33,6 +34,13 @@ import (
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 	"github.com/scclabs/modelhub/internal/modelmeta"
 )
+
+var hashBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1024*1024)
+		return &b
+	},
+}
 
 // FileDigest is the content hash of one regular file in a version directory.
 type FileDigest struct {
@@ -49,10 +57,6 @@ type Manifest struct {
 	Digest string
 	Bytes  int64
 }
-
-// ErrDedupUnsupported means the backend cannot hard link between the
-// version directory and blobs/ (EXDEV, EPERM, ENOTSUP...).
-var ErrDedupUnsupported = errors.New("hard links are not supported between the version directory and blobs/")
 
 // Hash computes the manifest of dir, hashing up to concurrency files at once.
 func Hash(dir string, concurrency int) (*Manifest, error) {
@@ -126,7 +130,10 @@ func fileSHA256(p string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	bufPtr := hashBufPool.Get().(*[]byte)
+	_, err = io.CopyBuffer(h, f, *bufPtr)
+	hashBufPool.Put(bufPtr)
+	if err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -158,48 +165,50 @@ func (l Layout) Dedup(dir string, m *Manifest) (*DedupResult, error) {
 		src := filepath.Join(dir, filepath.FromSlash(f.Path))
 		blob := filepath.Join(blobDir, f.SHA256)
 		bi, err := os.Stat(blob)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			if err := os.Link(src, blob); err != nil {
-				if linkUnsupported(err) {
-					res.Unsupported = true
-					return res, nil
+		if errors.Is(err, os.ErrNotExist) {
+			if linkErr := os.Link(src, blob); linkErr == nil {
+				if err := os.Chmod(blob, 0o444); err != nil {
+					return nil, err
 				}
-				return nil, err
-			}
-			if err := os.Chmod(blob, 0o444); err != nil {
-				return nil, err
-			}
-			res.New++
-		case err != nil:
-			return nil, err
-		default:
-			if bi.Size() != f.Size {
-				return nil, fmt.Errorf("blob %s has size %d but %s has %d", blob, bi.Size(), f.Path, f.Size)
-			}
-			si, err := os.Stat(src)
-			if err != nil {
-				return nil, err
-			}
-			if os.SameFile(si, bi) {
+				res.New++
 				continue
+			} else if linkUnsupported(linkErr) {
+				res.Unsupported = true
+				return res, nil
+			} else if !errors.Is(linkErr, os.ErrExist) {
+				return nil, linkErr
 			}
-			tmp := src + ".modelhub-link"
-			_ = os.Remove(tmp)
-			if err := os.Link(blob, tmp); err != nil {
-				if linkUnsupported(err) {
-					res.Unsupported = true
-					return res, nil
-				}
-				return nil, err
-			}
-			if err := os.Rename(tmp, src); err != nil {
-				_ = os.Remove(tmp)
-				return nil, err
-			}
-			res.Linked++
-			res.SavedBytes += f.Size
+			// Another concurrent publisher created the blob first; re-stat and share it.
+			bi, err = os.Stat(blob)
 		}
+		if err != nil {
+			return nil, err
+		}
+		if bi.Size() != f.Size {
+			return nil, fmt.Errorf("blob %s has size %d but %s has %d", blob, bi.Size(), f.Path, f.Size)
+		}
+		si, err := os.Stat(src)
+		if err != nil {
+			return nil, err
+		}
+		if os.SameFile(si, bi) {
+			continue
+		}
+		tmp := src + ".modelhub-link"
+		_ = os.Remove(tmp)
+		if err := os.Link(blob, tmp); err != nil {
+			if linkUnsupported(err) {
+				res.Unsupported = true
+				return res, nil
+			}
+			return nil, err
+		}
+		if err := os.Rename(tmp, src); err != nil {
+			_ = os.Remove(tmp)
+			return nil, err
+		}
+		res.Linked++
+		res.SavedBytes += f.Size
 	}
 	return res, nil
 }

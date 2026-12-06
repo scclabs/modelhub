@@ -1,7 +1,7 @@
 {{- if .Values.admissionPolicy.enabled }}
 # Protects the shadow volumes the controller owns:
+#   - CREATE of PVCs named modelhub-pool-*, PVs named pv-modelhub-*, or any PV/PVC labelled modelhub.scclabs.dev/managed=true
 #   - UPDATE/DELETE of PVs and PVCs labelled modelhub.scclabs.dev/managed=true
-#   - CREATE of PVCs named modelhub-pool-* (tenants must not squat the name)
 # Only the controller, kube-system controllers and exempt groups may do either.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -21,8 +21,13 @@ spec:
     - name: managed-or-reserved
       expression: >-
         request.operation == 'CREATE'
-        ? (request.resource.resource == 'persistentvolumeclaims' &&
-           has(object.metadata.name) && object.metadata.name.startsWith('modelhub-pool-'))
+        ? ((request.resource.resource == 'persistentvolumeclaims' &&
+            has(object.metadata.name) && object.metadata.name.startsWith('modelhub-pool-')) ||
+           (request.resource.resource == 'persistentvolumes' &&
+            has(object.metadata.name) && object.metadata.name.startsWith('pv-modelhub-')) ||
+           (has(object.metadata.labels) &&
+            'modelhub.scclabs.dev/managed' in object.metadata.labels &&
+            object.metadata.labels['modelhub.scclabs.dev/managed'] == 'true'))
         : (has(oldObject.metadata.labels) &&
            'modelhub.scclabs.dev/managed' in oldObject.metadata.labels &&
            oldObject.metadata.labels['modelhub.scclabs.dev/managed'] == 'true')
@@ -51,5 +56,54 @@ metadata:
     {{- include "modelhub.labels" . | nindent 4 }}
 spec:
   policyName: {{ include "modelhub.fullname" . }}-protect-volumes
+  validationActions: [Deny]
+---
+# Ensures every Pod referencing a shadow PVC (modelhub-pool-*) sets readOnly=true
+# on both the volume source and all volumeMounts referencing it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "modelhub.fullname" . }}-protect-pod-mounts
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  matchConditions:
+    - name: has-modelhub-pool-pvc
+      expression: >-
+        has(object.spec.volumes) &&
+        object.spec.volumes.exists(v, has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('modelhub-pool-'))
+  variables:
+    - name: roVols
+      expression: >-
+        object.spec.volumes.filter(v, has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('modelhub-pool-'))
+    - name: roVolNames
+      expression: "variables.roVols.map(v, v.name)"
+  validations:
+    - expression: >-
+        variables.roVols.all(v, has(v.persistentVolumeClaim.readOnly) && v.persistentVolumeClaim.readOnly == true)
+      message: "modelhub shadow PVCs (modelhub-pool-*) must set volume.persistentVolumeClaim.readOnly=true"
+      reason: Forbidden
+    - expression: >-
+        object.spec.containers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(m, !(m.name in variables.roVolNames) || (has(m.readOnly) && m.readOnly == true))) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(m, !(m.name in variables.roVolNames) || (has(m.readOnly) && m.readOnly == true)))) &&
+        (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(m, !(m.name in variables.roVolNames) || (has(m.readOnly) && m.readOnly == true))))
+      message: "volumeMounts referencing modelhub shadow PVCs (modelhub-pool-*) must set readOnly=true"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "modelhub.fullname" . }}-protect-pod-mounts
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "modelhub.fullname" . }}-protect-pod-mounts
   validationActions: [Deny]
 {{- end }}

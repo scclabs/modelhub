@@ -222,9 +222,9 @@ func (m *ClusterModel) EffectiveArtifactType() ArtifactType {
 
 // FindVersion returns the named version.
 func (m *ClusterModel) FindVersion(version string) (ModelVersion, bool) {
-	for _, v := range m.Spec.Versions {
-		if v.Version == version {
-			return v, true
+	for i := range m.Spec.Versions {
+		if m.Spec.Versions[i].Version == version {
+			return m.Spec.Versions[i], true
 		}
 	}
 	return ModelVersion{}, false

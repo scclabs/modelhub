@@ -21,6 +21,7 @@ package projector
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -29,6 +30,125 @@ import (
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 	"github.com/scclabs/modelhub/internal/naming"
 )
+
+// PoolTemplate precomputes the per-pool projection invariants once so
+// projecting into N namespaces avoids repeated slice/map allocations.
+type PoolTemplate struct {
+	PoolName             string
+	ClaimName            string
+	Capacity             resource.Quantity
+	StorageClassName     string
+	MountOptions         []string
+	OwnerReferences      []metav1.OwnerReference
+	CSI                  *modelhubv1alpha1.CSIPoolSource
+	VolumeHandleTemplate string
+	NFS                  *modelhubv1alpha1.NFSPoolSource
+}
+
+// ForPoolTemplate builds the immutable per-pool projection template.
+func ForPoolTemplate(pool *modelhubv1alpha1.ClusterModelPool) PoolTemplate {
+	t := PoolTemplate{
+		PoolName:         pool.Name,
+		ClaimName:        naming.ClaimName(pool.Name),
+		Capacity:         pool.Spec.Capacity,
+		StorageClassName: pool.EffectiveStorageClassName(),
+		MountOptions:     MountOptions(pool.Spec.MountOptions, !pool.Spec.DisableROMountOption),
+	}
+	if pool.UID != "" {
+		t.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion:         modelhubv1alpha1.GroupVersion.String(),
+			Kind:               "ClusterModelPool",
+			Name:               pool.Name,
+			UID:                pool.UID,
+			BlockOwnerDeletion: new(false),
+		}}
+	}
+	if c := pool.Spec.Source.CSI; c != nil {
+		t.CSI = c
+		tmpl := c.VolumeHandleTemplate
+		if tmpl == "" {
+			tmpl = modelhubv1alpha1.DefaultVolumeHandleTemplate
+		}
+		t.VolumeHandleTemplate = tmpl
+	} else if pool.Spec.Source.NFS != nil {
+		t.NFS = pool.Spec.Source.NFS
+	}
+	return t
+}
+
+// LabelsFor returns the managed labels map for namespace.
+func (t PoolTemplate) LabelsFor(namespace string) map[string]string {
+	return map[string]string{
+		modelhubv1alpha1.LabelManaged:  modelhubv1alpha1.LabelManagedValue,
+		modelhubv1alpha1.LabelPool:     t.PoolName,
+		modelhubv1alpha1.LabelTargetNS: namespace,
+	}
+}
+
+// PersistentVolume builds the shadow PV for namespace from the template.
+func (t PoolTemplate) PersistentVolume(namespace string) *corev1.PersistentVolume {
+	var src corev1.PersistentVolumeSource
+	if t.CSI != nil {
+		src.CSI = &corev1.CSIPersistentVolumeSource{
+			Driver:               t.CSI.Driver,
+			VolumeHandle:         naming.VolumeHandle(t.VolumeHandleTemplate, t.PoolName, namespace),
+			ReadOnly:             true,
+			FSType:               t.CSI.FSType,
+			VolumeAttributes:     copyMap(t.CSI.VolumeAttributes),
+			NodePublishSecretRef: t.CSI.NodePublishSecretRef.DeepCopy(),
+			NodeStageSecretRef:   t.CSI.NodeStageSecretRef.DeepCopy(),
+		}
+	} else if t.NFS != nil {
+		src.NFS = &corev1.NFSVolumeSource{
+			Server:   t.NFS.Server,
+			Path:     t.NFS.Path,
+			ReadOnly: true,
+		}
+	}
+	return &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            naming.PVName(t.PoolName, namespace),
+			Labels:          t.LabelsFor(namespace),
+			OwnerReferences: slices.Clone(t.OwnerReferences),
+		},
+		Spec: corev1.PersistentVolumeSpec{
+			Capacity:                      corev1.ResourceList{corev1.ResourceStorage: t.Capacity},
+			AccessModes:                   []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany},
+			PersistentVolumeReclaimPolicy: corev1.PersistentVolumeReclaimRetain,
+			StorageClassName:              t.StorageClassName,
+			MountOptions:                  slices.Clone(t.MountOptions),
+			VolumeMode:                    new(corev1.PersistentVolumeFilesystem),
+			ClaimRef: &corev1.ObjectReference{
+				APIVersion: "v1",
+				Kind:       "PersistentVolumeClaim",
+				Namespace:  namespace,
+				Name:       t.ClaimName,
+			},
+			PersistentVolumeSource: src,
+		},
+	}
+}
+
+// PersistentVolumeClaim builds the shadow PVC for namespace from the template.
+func (t PoolTemplate) PersistentVolumeClaim(namespace string) *corev1.PersistentVolumeClaim {
+	return &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            t.ClaimName,
+			Namespace:       namespace,
+			Labels:          t.LabelsFor(namespace),
+			OwnerReferences: slices.Clone(t.OwnerReferences),
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany},
+			StorageClassName: new(t.StorageClassName),
+			VolumeName:       naming.PVName(t.PoolName, namespace),
+			VolumeMode:       new(corev1.PersistentVolumeFilesystem),
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: t.Capacity},
+			},
+		},
+	}
+}
 
 // Projection is a backend path made visible in one namespace.
 type Projection struct {
@@ -45,62 +165,32 @@ type Projection struct {
 
 // ForPool renders the projection of a pool into namespace.
 func ForPool(pool *modelhubv1alpha1.ClusterModelPool, namespace string) Projection {
-	p := Projection{
-		PVName:           naming.PVName(pool.Name, namespace),
-		ClaimName:        naming.ClaimName(pool.Name),
+	t := ForPoolTemplate(pool)
+	pv := t.PersistentVolume(namespace)
+	return Projection{
+		PVName:           pv.Name,
+		ClaimName:        t.ClaimName,
 		Namespace:        namespace,
-		Capacity:         pool.Spec.Capacity,
-		StorageClassName: pool.EffectiveStorageClassName(),
-		MountOptions:     MountOptions(pool.Spec.MountOptions, !pool.Spec.DisableROMountOption),
-		Labels: map[string]string{
-			modelhubv1alpha1.LabelManaged:  modelhubv1alpha1.LabelManagedValue,
-			modelhubv1alpha1.LabelPool:     pool.Name,
-			modelhubv1alpha1.LabelTargetNS: namespace,
-		},
+		Capacity:         t.Capacity,
+		StorageClassName: t.StorageClassName,
+		MountOptions:     pv.Spec.MountOptions,
+		Source:           pv.Spec.PersistentVolumeSource,
+		Labels:           pv.Labels,
+		OwnerReferences:  pv.OwnerReferences,
 	}
-	if pool.UID != "" {
-		p.OwnerReferences = []metav1.OwnerReference{{
-			APIVersion:         modelhubv1alpha1.GroupVersion.String(),
-			Kind:               "ClusterModelPool",
-			Name:               pool.Name,
-			UID:                pool.UID,
-			BlockOwnerDeletion: new(false),
-		}}
-	}
-	switch {
-	case pool.Spec.Source.CSI != nil:
-		c := pool.Spec.Source.CSI
-		tmpl := c.VolumeHandleTemplate
-		if tmpl == "" {
-			tmpl = modelhubv1alpha1.DefaultVolumeHandleTemplate
-		}
-		p.Source.CSI = &corev1.CSIPersistentVolumeSource{
-			Driver:               c.Driver,
-			VolumeHandle:         naming.VolumeHandle(tmpl, pool.Name, namespace),
-			ReadOnly:             true,
-			FSType:               c.FSType,
-			VolumeAttributes:     copyMap(c.VolumeAttributes),
-			NodePublishSecretRef: c.NodePublishSecretRef.DeepCopy(),
-			NodeStageSecretRef:   c.NodeStageSecretRef.DeepCopy(),
-		}
-	case pool.Spec.Source.NFS != nil:
-		p.Source.NFS = &corev1.NFSVolumeSource{
-			Server:   pool.Spec.Source.NFS.Server,
-			Path:     pool.Spec.Source.NFS.Path,
-			ReadOnly: true,
-		}
-	}
-	return p
 }
 
-// MountOptions de-duplicates options and appends "ro" when requested.
+// MountOptions de-duplicates options, strips "rw" tokens, and appends "ro" when requested.
 func MountOptions(opts []string, readOnly bool) []string {
 	out := make([]string, 0, len(opts)+1)
-	for _, o := range opts {
-		if o == "" || slices.Contains(out, o) || (o == "rw" && readOnly) {
-			continue
+	for _, raw := range opts {
+		for o := range strings.SplitSeq(raw, ",") {
+			o = strings.TrimSpace(o)
+			if o == "" || (o == "rw" && readOnly) || slices.Contains(out, o) {
+				continue
+			}
+			out = append(out, o)
 		}
-		out = append(out, o)
 	}
 	if readOnly && !slices.Contains(out, "ro") {
 		out = append(out, "ro")
