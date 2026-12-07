@@ -73,13 +73,17 @@ webhooks:
         apiGroups: [""]
         apiVersions: [v1]
         resources: [pods]
-    # Only pods asking for models reach the webhook, so failurePolicy Fail
-    # never blocks unrelated workloads.
+    # Only pods asking for models (or attempting to pre-set webhook-owned
+    # annotations) reach the webhook, so failurePolicy Fail never blocks
+    # unrelated workloads.
     matchConditions:
       - name: has-mounts-annotation
         expression: >-
-          has(object.metadata.annotations) &&
-          'modelhub.scclabs.dev/mounts' in object.metadata.annotations
+          has(object.metadata.annotations) && (
+            'modelhub.scclabs.dev/mounts' in object.metadata.annotations ||
+            'modelhub.scclabs.dev/injected' in object.metadata.annotations ||
+            'modelhub.scclabs.dev/resolved' in object.metadata.annotations
+          )
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name
