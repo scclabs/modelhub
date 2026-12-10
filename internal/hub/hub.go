@@ -47,6 +47,10 @@ const (
 	ProviderHuggingFace Provider = "HuggingFace"
 	// ProviderModelScope is modelscope.cn or a mirror.
 	ProviderModelScope Provider = "ModelScope"
+	// ProviderS3 downloads from S3, MinIO, Alibaba OSS or any S3-compatible object store.
+	ProviderS3 Provider = "S3"
+	// ProviderOCI downloads model artifacts from an OCI registry (ORAS / ModelPack / Harbor / GHCR).
+	ProviderOCI Provider = "OCI"
 
 	schemeHTTPS = "https"
 )
@@ -57,10 +61,20 @@ type Options struct {
 	RepoID   string
 	// Revision is a branch, tag or commit. Defaults to main (HF) or master (ModelScope).
 	Revision string
-	// Endpoint overrides the hub base URL.
+	// Endpoint overrides the hub base URL (or S3 endpoint URL).
 	Endpoint string
 	// Token is sent as a bearer token for gated repositories.
 	Token string
+	// S3 options (used when Provider == ProviderS3).
+	Bucket          string
+	Prefix          string
+	Region          string
+	AccessKeyID     string
+	SecretAccessKey string
+	SessionToken    string
+	// OCI basic auth credentials (used when Provider == ProviderOCI).
+	Username string
+	Password string
 	// OutDir receives the files. It is created if missing.
 	OutDir string
 	// Concurrency bounds parallel file downloads. Defaults to 4.
@@ -167,9 +181,6 @@ func escapePathSegments(p string) string {
 // OutDir. Files that already exist with the expected size (and LFS sha256,
 // when known) are skipped, and partial downloads resume from *.part files.
 func Download(ctx context.Context, opts Options) (*Result, error) {
-	if err := validateRepoID(opts.RepoID); err != nil {
-		return nil, err
-	}
 	if opts.OutDir == "" {
 		return nil, errors.New("output directory is required")
 	}
@@ -179,6 +190,15 @@ func Download(ctx context.Context, opts Options) (*Result, error) {
 	hc := opts.HTTPClient
 	if hc == nil {
 		hc = defaultHTTPClient()
+	}
+	switch opts.Provider {
+	case ProviderS3:
+		return downloadS3(ctx, hc, opts)
+	case ProviderOCI:
+		return downloadOCI(ctx, hc, opts)
+	}
+	if err := validateRepoID(opts.RepoID); err != nil {
+		return nil, err
 	}
 	rev, files, err := List(ctx, hc, opts)
 	if err != nil {

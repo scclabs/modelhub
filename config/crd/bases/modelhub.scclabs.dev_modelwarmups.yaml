@@ -1,0 +1,225 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: modelwarmups.modelhub.scclabs.dev
+spec:
+  group: modelhub.scclabs.dev
+  names:
+    kind: ModelWarmup
+    listKind: ModelWarmupList
+    plural: modelwarmups
+    shortNames:
+    - mwarmup
+    singular: modelwarmup
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.modelRef.name
+      name: Model
+      type: string
+    - jsonPath: .spec.modelRef.version
+      name: Version
+      type: string
+    - jsonPath: .status.warmedNodes
+      name: Warmed
+      type: integer
+    - jsonPath: .status.desiredNodes
+      name: Desired
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ModelWarmup pre-reads a ClusterModel version into node page cache or CSI client cache
+          and labels warmed nodes so the Pod webhook can inject soft scheduling affinity.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ModelWarmupSpec requests pre-reading a ClusterModel version
+              onto matching nodes.
+            properties:
+              command:
+                description: command overrides the warmup container command when mode=CustomCommand.
+                items:
+                  type: string
+                type: array
+              image:
+                description: image overrides the container image used for warmup Jobs.
+                type: string
+              mode:
+                default: PageCache
+                description: mode selects PageCache (default, sequential read via
+                  modelhub-publish warmup) or CustomCommand.
+                enum:
+                - PageCache
+                - CustomCommand
+                type: string
+              modelRef:
+                description: modelRef pins the ClusterModel and version to warm up.
+                properties:
+                  kind:
+                    description: kind selects ClusterModel (default) or Model (namespaced,
+                      same namespace).
+                    enum:
+                    - ClusterModel
+                    - Model
+                    type: string
+                  name:
+                    description: name of the model.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  version:
+                    description: version of the model. "current" is reserved and cannot
+                      be pinned.
+                    maxLength: 63
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: '''current'' is reserved'
+                      rule: self != 'current'
+                required:
+                - name
+                - version
+                type: object
+              namespace:
+                description: namespace is where warmup Jobs are created (must have
+                  the pool's shadow PVC projected).
+                minLength: 1
+                type: string
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: nodeSelector limits which Ready nodes are warmed up.
+                  Empty selects all Ready nodes.
+                type: object
+              ttlSecondsAfterFinished:
+                description: ttlSecondsAfterFinished cleans up warmup Jobs after completion.
+                format: int32
+                minimum: 0
+                type: integer
+            required:
+            - modelRef
+            - namespace
+            type: object
+          status:
+            description: ModelWarmupStatus is the observed state of ModelWarmup.
+            properties:
+              conditions:
+                description: conditions report Ready and diagnostic details.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              desiredNodes:
+                description: desiredNodes is the number of target nodes matching nodeSelector.
+                format: int32
+                type: integer
+              nodeLabelKey:
+                description: nodeLabelKey is the node label applied to warmed nodes
+                  (modelhub.scclabs.dev/warmed-<hash>).
+                type: string
+              observedGeneration:
+                description: observedGeneration is the generation last reconciled.
+                format: int64
+                type: integer
+              phase:
+                description: phase is Pending, Running, Completed or Failed.
+                enum:
+                - Pending
+                - Running
+                - Completed
+                - Failed
+                type: string
+              warmedNodes:
+                description: warmedNodes is the number of nodes successfully warmed
+                  and labelled.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -8,6 +8,7 @@ rules:
   - ""
   resources:
   - namespaces
+  - pods
   verbs:
   - get
   - list
@@ -15,8 +16,30 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - nodes
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - persistentvolumeclaims
   - persistentvolumes
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
   verbs:
   - create
   - delete
@@ -36,6 +59,8 @@ rules:
   - modelhub.scclabs.dev
   resources:
   - clustermodelpools
+  - modelsyncjobs
+  - modelwarmups
   verbs:
   - get
   - list
@@ -53,6 +78,9 @@ rules:
   resources:
   - clustermodelpools/status
   - clustermodels/status
+  - models/status
+  - modelsyncjobs/status
+  - modelwarmups/status
   verbs:
   - get
   - patch
@@ -61,6 +89,17 @@ rules:
   - modelhub.scclabs.dev
   resources:
   - clustermodels
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - modelhub.scclabs.dev
+  resources:
+  - models
   verbs:
   - get
   - list

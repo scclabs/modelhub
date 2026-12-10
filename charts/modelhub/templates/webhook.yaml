@@ -132,3 +132,33 @@ webhooks:
     failurePolicy: Fail
     sideEffects: None
     timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+  - name: vmodel-v1alpha1.modelhub.scclabs.dev
+    admissionReviewVersions: [v1]
+    clientConfig:
+      service:
+        name: {{ include "modelhub.webhookService" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-modelhub-scclabs-dev-v1alpha1-model
+    rules:
+      - operations: [CREATE, UPDATE]
+        apiGroups: [modelhub.scclabs.dev]
+        apiVersions: [v1alpha1]
+        resources: [models]
+    failurePolicy: Fail
+    sideEffects: None
+    timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+  - name: vmodelsyncjob-v1alpha1.modelhub.scclabs.dev
+    admissionReviewVersions: [v1]
+    clientConfig:
+      service:
+        name: {{ include "modelhub.webhookService" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-modelhub-scclabs-dev-v1alpha1-modelsyncjob
+    rules:
+      - operations: [CREATE, UPDATE]
+        apiGroups: [modelhub.scclabs.dev]
+        apiVersions: [v1alpha1]
+        resources: [modelsyncjobs]
+    failurePolicy: Fail
+    sideEffects: None
+    timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}

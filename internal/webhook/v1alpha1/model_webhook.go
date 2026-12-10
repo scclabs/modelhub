@@ -1,0 +1,140 @@
+/*
+Copyright 2026 Taizeng Wu.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+)
+
+// SetupModelWebhookWithManager registers the namespaced Model validator.
+func SetupModelWebhookWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewWebhookManagedBy(mgr, &modelhubv1alpha1.Model{}).
+		WithValidator(&ModelValidator{Client: mgr.GetClient()}).
+		Complete()
+}
+
+// +kubebuilder:webhook:path=/validate-modelhub-scclabs-dev-v1alpha1-model,mutating=false,failurePolicy=fail,sideEffects=None,groups=modelhub.scclabs.dev,resources=models,verbs=create;update,versions=v1alpha1,name=vmodel-v1alpha1.modelhub.scclabs.dev,admissionReviewVersions=v1
+
+// ModelValidator validates namespaced tenant-managed Models.
+type ModelValidator struct {
+	Client client.Reader
+}
+
+// ValidateCreate implements admission.Validator.
+func (v *ModelValidator) ValidateCreate(ctx context.Context, obj *modelhubv1alpha1.Model) (admission.Warnings, error) {
+	start := time.Now()
+	if err := v.validatePool(ctx, obj); err != nil {
+		recordValidatingMetric("model", start, err)
+		return nil, err
+	}
+	warns, err := v.validateBaseModel(ctx, obj)
+	recordValidatingMetric("model", start, err)
+	return warns, err
+}
+
+// ValidateUpdate implements admission.Validator.
+func (v *ModelValidator) ValidateUpdate(_ context.Context, oldObj, newObj *modelhubv1alpha1.Model) (admission.Warnings, error) {
+	if !newObj.DeletionTimestamp.IsZero() {
+		return nil, nil
+	}
+	start := time.Now()
+	err := validateVersionTransitions(oldObj.Spec.Versions, newObj.FindVersion)
+	recordValidatingMetric("model", start, err)
+	return nil, err
+}
+
+// ValidateDelete implements admission.Validator.
+func (v *ModelValidator) ValidateDelete(_ context.Context, _ *modelhubv1alpha1.Model) (admission.Warnings, error) {
+	return nil, nil
+}
+
+func (v *ModelValidator) validatePool(ctx context.Context, m *modelhubv1alpha1.Model) error {
+	pool := &modelhubv1alpha1.ClusterModelPool{}
+	if err := v.Client.Get(ctx, types.NamespacedName{Name: m.Spec.PoolRef}, pool); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("spec.poolRef: ClusterModelPool %q not found", m.Spec.PoolRef)
+		}
+		return err
+	}
+	if pool.EffectivePurpose() != modelhubv1alpha1.PoolPurposeTenantManaged {
+		return fmt.Errorf("spec.poolRef: ClusterModelPool %q must have purpose TenantManaged", m.Spec.PoolRef)
+	}
+	if !pool.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("spec.poolRef: ClusterModelPool %q is being deleted", m.Spec.PoolRef)
+	}
+	return nil
+}
+
+func (v *ModelValidator) validateBaseModel(ctx context.Context, m *modelhubv1alpha1.Model) (admission.Warnings, error) {
+	ref := m.Spec.BaseModelRef
+	if ref == nil || m.EffectiveArtifactType() == modelhubv1alpha1.ArtifactTypeFullWeight {
+		return nil, nil
+	}
+	if ref.EffectiveKind() == modelhubv1alpha1.MountKindModel {
+		if ref.Name == m.Name {
+			return nil, fmt.Errorf("spec.baseModelRef: a model cannot be its own base")
+		}
+		base := &modelhubv1alpha1.Model{}
+		if err := v.Client.Get(ctx, types.NamespacedName{Namespace: m.Namespace, Name: ref.Name}, base); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, fmt.Errorf("spec.baseModelRef: Model %q not found in namespace %q", ref.Name, m.Namespace)
+			}
+			return nil, err
+		}
+		if base.EffectiveArtifactType() != modelhubv1alpha1.ArtifactTypeFullWeight {
+			return nil, fmt.Errorf("spec.baseModelRef: Model %q is a %s, not FullWeight", ref.Name, base.EffectiveArtifactType())
+		}
+		bv, ok := base.FindVersion(ref.Version)
+		if !ok {
+			return nil, fmt.Errorf("spec.baseModelRef: Model %q has no version %q", ref.Name, ref.Version)
+		}
+		if !bv.Mountable() {
+			return admission.Warnings{fmt.Sprintf("base Model %q version %q is %s", ref.Name, ref.Version, bv.State)}, nil
+		}
+		return nil, nil
+	}
+
+	// Default: reference a ClusterModel.
+	base := &modelhubv1alpha1.ClusterModel{}
+	if err := v.Client.Get(ctx, types.NamespacedName{Name: ref.Name}, base); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("spec.baseModelRef: ClusterModel %q not found", ref.Name)
+		}
+		return nil, err
+	}
+	if base.EffectiveArtifactType() != modelhubv1alpha1.ArtifactTypeFullWeight {
+		return nil, fmt.Errorf("spec.baseModelRef: ClusterModel %q is a %s, not FullWeight", ref.Name, base.EffectiveArtifactType())
+	}
+	bv, ok := base.FindVersion(ref.Version)
+	if !ok {
+		return nil, fmt.Errorf("spec.baseModelRef: ClusterModel %q has no version %q", ref.Name, ref.Version)
+	}
+	if !bv.Mountable() {
+		return admission.Warnings{fmt.Sprintf("base ClusterModel %q version %q is %s", ref.Name, ref.Version, bv.State)}, nil
+	}
+	return nil, nil
+}

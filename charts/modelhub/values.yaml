@@ -58,9 +58,17 @@ rbac:
     aggregateToWorkspaceMember: true
 
 metrics:
-  # Serves controller-runtime metrics over HTTPS on :8443 with authn/authz.
+  # Serves controller-runtime and modelhub_* metrics over HTTPS on :8443 with authn/authz.
   enabled: false
   port: 8443
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    additionalLabels: {}
+  prometheusRule:
+    enabled: false
+    additionalLabels: {}
 
 logLevel: info
 

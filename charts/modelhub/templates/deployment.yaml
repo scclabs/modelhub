@@ -54,6 +54,7 @@ spec:
             - --cert-service-name={{ include "modelhub.webhookService" . }}
             - --mutating-webhook-configuration={{ include "modelhub.mutatingName" . }}
             - --validating-webhook-configuration={{ include "modelhub.validatingName" . }}
+            - --publish-image={{ include "modelhub.image" . }}
             - --zap-log-level={{ .Values.logLevel }}
           env:
             - name: POD_NAMESPACE

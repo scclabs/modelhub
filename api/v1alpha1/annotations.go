@@ -25,15 +25,22 @@ const (
 	AnnotationInjected = "modelhub.scclabs.dev/injected"
 	// AnnotationResolved records the resolved mounts (JSON array of ResolvedMount).
 	AnnotationResolved = "modelhub.scclabs.dev/resolved"
+	// AnnotationAcceptLicense accepts license terms for models with requireLicenseAcceptance.
+	// Value is "true" (accept all) or a comma-separated list of model names.
+	AnnotationAcceptLicense = "modelhub.scclabs.dev/accept-license"
 )
 
-// Labels on managed shadow PVs and PVCs.
+// Labels on managed shadow PVs, PVCs, Pods and Nodes.
 const (
-	LabelManaged  = "modelhub.scclabs.dev/managed"
-	LabelPool     = "modelhub.scclabs.dev/pool"
-	LabelTargetNS = "modelhub.scclabs.dev/namespace"
+	LabelManaged   = "modelhub.scclabs.dev/managed"
+	LabelPool      = "modelhub.scclabs.dev/pool"
+	LabelTargetNS  = "modelhub.scclabs.dev/namespace"
+	LabelHasMounts = "modelhub.scclabs.dev/has-mounts"
 
-	// LabelManagedValue is the value of LabelManaged.
+	// LabelWarmupPrefix is prefixed to a deterministic hash of model/version on warmed nodes.
+	LabelWarmupPrefix = "modelhub.scclabs.dev/warmed-"
+
+	// LabelManagedValue is the value of LabelManaged and LabelHasMounts.
 	LabelManagedValue = "true"
 )
 
@@ -74,6 +81,11 @@ type MountRequest struct {
 	// ContainerNames limits injection. Empty means every entry of
 	// spec.containers; init containers are only injected when listed.
 	ContainerNames []string `json:"containerNames,omitempty"`
+
+	// InjectServingEnv optionally injects MODEL_<NAME>_VERSION, _DIGEST and
+	// ServingProfile hints (_RECOMMENDED_TP, _MAX_MODEL_LEN, _TRUST_REMOTE_CODE,
+	// _RECOMMENDED_ENGINE) into target containers.
+	InjectServingEnv bool `json:"injectServingEnv,omitempty"`
 }
 
 // ResolvedMount is one entry of the AnnotationResolved array.

@@ -46,6 +46,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/internal/metrics"
 	"github.com/scclabs/modelhub/internal/naming"
 	"github.com/scclabs/modelhub/internal/projector"
 	"github.com/scclabs/modelhub/internal/selection"
@@ -75,6 +76,7 @@ type ClusterModelPoolReconciler struct {
 // +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=clustermodelpools/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=clustermodelpools/finalizers,verbs=update
 // +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=clustermodels,verbs=get;list;watch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=models,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
@@ -88,6 +90,7 @@ func (r *ClusterModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	if err := r.Get(ctx, req.NamespacedName, pool); err != nil {
 		if apierrors.IsNotFound(err) {
 			// The pool is gone; remove anything still labelled with it.
+			metrics.DeletePoolMetrics(req.Name)
 			return ctrl.Result{}, r.cleanupOrphans(ctx, req.Name, nil)
 		}
 		return ctrl.Result{}, err
@@ -196,7 +199,8 @@ func (r *ClusterModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 // desiredNamespaces lists the namespaces the pool must be projected into.
 func (r *ClusterModelPoolReconciler) desiredNamespaces(ctx context.Context, pool *modelhubv1alpha1.ClusterModelPool) ([]string, error) {
-	if pool.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic || pool.Spec.NamespaceSelector == nil {
+	purpose := pool.EffectivePurpose()
+	if (purpose != modelhubv1alpha1.PoolPurposePublic && purpose != modelhubv1alpha1.PoolPurposeTenantManaged) || pool.Spec.NamespaceSelector == nil {
 		return nil, nil
 	}
 	sel, err := selection.PoolSelector(pool)
@@ -235,14 +239,26 @@ func pvSourceMatches(pv *corev1.PersistentVolume, tmpl *projector.PoolTemplate, 
 		if c.VolumeHandle != naming.VolumeHandle(tmpl.VolumeHandleTemplate, tmpl.PoolName, ns) {
 			return false
 		}
-		if !maps.Equal(c.VolumeAttributes, tmpl.CSI.VolumeAttributes) {
+		wantAttrs := tmpl.CSI.VolumeAttributes
+		if tmpl.Purpose == modelhubv1alpha1.PoolPurposeTenantManaged && len(wantAttrs) > 0 {
+			rendered := make(map[string]string, len(wantAttrs))
+			for k, v := range wantAttrs {
+				rendered[k] = naming.VolumeHandle(v, tmpl.PoolName, ns)
+			}
+			wantAttrs = rendered
+		}
+		if !maps.Equal(c.VolumeAttributes, wantAttrs) {
 			return false
 		}
 		return equality.Semantic.DeepEqual(c.NodePublishSecretRef, tmpl.CSI.NodePublishSecretRef) &&
 			equality.Semantic.DeepEqual(c.NodeStageSecretRef, tmpl.CSI.NodeStageSecretRef)
 	case tmpl.NFS != nil:
 		n := pv.Spec.NFS
-		return n != nil && n.Server == tmpl.NFS.Server && n.Path == tmpl.NFS.Path && n.ReadOnly
+		wantPath := tmpl.NFS.Path
+		if tmpl.Purpose == modelhubv1alpha1.PoolPurposeTenantManaged {
+			wantPath = naming.VolumeHandle(wantPath, tmpl.PoolName, ns)
+		}
+		return n != nil && n.Server == tmpl.NFS.Server && n.Path == wantPath && n.ReadOnly
 	default:
 		return false
 	}
@@ -464,6 +480,23 @@ func (r *ClusterModelPoolReconciler) reconcileDelete(ctx context.Context, pool *
 			Message: fmt.Sprintf("%d ClusterModel(s) still reference the pool: %v", n, names),
 		})
 	}
+	tenantModels := &modelhubv1alpha1.ModelList{}
+	if err := r.List(ctx, tenantModels, client.MatchingFields{PoolRefIndex: pool.Name}); err != nil {
+		return ctrl.Result{}, err
+	}
+	if n := len(tenantModels.Items); n > 0 {
+		names := make([]string, 0, n)
+		for i := range tenantModels.Items {
+			names = append(names, tenantModels.Items[i].Namespace+"/"+tenantModels.Items[i].Name)
+		}
+		slices.Sort(names)
+		return ctrl.Result{}, r.patchConditions(ctx, pool, metav1.Condition{
+			Type:    modelhubv1alpha1.PoolConditionDeletionBlocked,
+			Status:  metav1.ConditionTrue,
+			Reason:  "ModelsReferencePool",
+			Message: fmt.Sprintf("%d Model(s) still reference the pool: %v", n, names),
+		})
+	}
 
 	if err := r.cleanupOrphans(ctx, pool.Name, nil); err != nil {
 		return ctrl.Result{}, err
@@ -512,6 +545,14 @@ func (r *ClusterModelPoolReconciler) setStatus(ctx context.Context, pool *modelh
 	default:
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionTrue, "Projected", "all selected namespaces are projected"
 		degraded.Status, degraded.Reason, degraded.Message = metav1.ConditionFalse, "Projected", ""
+	}
+
+	metrics.PoolProjectedNamespaces.WithLabelValues(pool.Name).Set(float64(in.projected))
+	metrics.PoolFailedNamespaces.WithLabelValues(pool.Name).Set(float64(len(in.failed)))
+	if ready.Status == metav1.ConditionTrue {
+		metrics.PoolReady.WithLabelValues(pool.Name).Set(1)
+	} else {
+		metrics.PoolReady.WithLabelValues(pool.Name).Set(0)
 	}
 
 	if !poolStatusChanged(&pool.Status, pool.Generation, in.projected, failed, ready, degraded) {

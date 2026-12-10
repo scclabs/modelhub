@@ -88,6 +88,10 @@ type ClusterModelSpec struct {
 	// +kubebuilder:validation:MaxItems=128
 	// +required
 	Versions []ModelVersion `json:"versions"`
+
+	// accessPolicy optionally restricts which namespaces or pods may mount this model.
+	// +optional
+	AccessPolicy *ModelAccessPolicy `json:"accessPolicy,omitempty"`
 }
 
 // ModelVersionState is the lifecycle state of a version.
@@ -179,6 +183,12 @@ type ClusterModelStatus struct {
 	// readyVersions counts Ready and Deprecated versions.
 	// +optional
 	ReadyVersions int32 `json:"readyVersions"`
+
+	// versionUsage reports active pod mounts per version.
+	// +listType=map
+	// +listMapKey=version
+	// +optional
+	VersionUsage []VersionUsage `json:"versionUsage,omitempty"`
 
 	// conditions: PoolResolved, BaseModelResolved, Ready.
 	// +listType=map

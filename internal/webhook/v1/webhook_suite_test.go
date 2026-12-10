@@ -116,6 +116,8 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(webhookv1alpha1.SetupClusterModelPoolWebhookWithManager(mgr)).To(Succeed())
 	Expect(webhookv1alpha1.SetupClusterModelWebhookWithManager(mgr)).To(Succeed())
+	Expect(webhookv1alpha1.SetupModelWebhookWithManager(mgr)).To(Succeed())
+	Expect(webhookv1alpha1.SetupModelSyncJobWebhookWithManager(mgr)).To(Succeed())
 
 	// +kubebuilder:scaffold:webhook
 
