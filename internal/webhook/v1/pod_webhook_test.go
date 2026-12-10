@@ -418,6 +418,57 @@ var _ = Describe("CRD validating webhooks", func() {
 		}
 		Expect(k8sClient.Create(ctx, pTenant)).To(Succeed())
 		Expect(pTenant.Spec.Volumes).To(HaveLen(2))
+
+		// S1: ModelSyncJob rejects hostPath volume source and forbidden namespace.
+		badSyncHostPath := &modelhubv1alpha1.ModelSyncJob{
+			ObjectMeta: metav1.ObjectMeta{Name: "sync-hostpath", Namespace: "default"},
+			Spec: modelhubv1alpha1.ModelSyncJobSpec{
+				PoolRef: "ap-pool", ModelName: "m1", Version: "v1",
+				Source:         modelhubv1alpha1.SyncSourceSpec{Provider: modelhubv1alpha1.SyncProviderS3, Bucket: "b"},
+				RWVolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}},
+			},
+		}
+		err = k8sClient.Create(ctx, badSyncHostPath)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("hostPath and other sources are forbidden"))
+
+		badSyncNS := badSyncHostPath.DeepCopy()
+		badSyncNS.Name = "sync-wrong-ns"
+		badSyncNS.Namespace = "ws-approved"
+		badSyncNS.Spec.RWVolumeSource = corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "store"},
+		}
+		err = k8sClient.Create(ctx, badSyncNS)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring(`only allowed in namespace "default"`))
+
+		// S2: ModelWarmup rejects CustomCommand without command and unselected namespace.
+		badWU := &modelhubv1alpha1.ModelWarmup{
+			ObjectMeta: metav1.ObjectMeta{Name: "wu-bad-cmd"},
+			Spec: modelhubv1alpha1.ModelWarmupSpec{
+				ModelRef:  modelhubv1alpha1.ModelReference{Name: "llama-gated", Version: "v1"},
+				Mode:      modelhubv1alpha1.WarmupModeCustomCommand,
+				Namespace: "ws-approved",
+			},
+		}
+		err = k8sClient.Create(ctx, badWU)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.command is required"))
+
+		// S3: Namespaced Model rejects namespace not selected by TenantManaged pool.
+		nsUnselected := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ws-unselected"}}
+		Expect(k8sClient.Create(ctx, nsUnselected)).To(Succeed())
+		badModel := &modelhubv1alpha1.Model{
+			ObjectMeta: metav1.ObjectMeta{Name: "priv-denied", Namespace: "ws-unselected"},
+			Spec: modelhubv1alpha1.ModelSpec{
+				DisplayName: "Denied",
+				PoolRef:     "tm-pool",
+				Versions:    []modelhubv1alpha1.ModelVersion{ver("v1", modelhubv1alpha1.VersionStatePreparing)},
+			},
+		}
+		err = k8sClient.Create(ctx, badModel)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("is not available in namespace"))
 	})
 
 	It("rejects unknown volume handle placeholders", func() {

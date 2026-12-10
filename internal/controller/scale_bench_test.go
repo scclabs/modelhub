@@ -63,7 +63,7 @@ func buildPoolReconcileObjects(nSelected, nUnselected int) (*modelhubv1alpha1.Cl
 		},
 		Spec: modelhubv1alpha1.ClusterModelPoolSpec{
 			NamespaceSelector: &metav1.LabelSelector{
-				MatchLabels: map[string]string{"workspace.scclabs.dev/enabled": "true"},
+				MatchLabels: map[string]string{"modelhub.scclabs.dev/enabled": "true"},
 			},
 			Capacity:     resource.MustParse("100Ti"),
 			MountOptions: []string{"vers=3", "nconnect=8"},
@@ -90,21 +90,21 @@ func buildPoolReconcileObjects(nSelected, nUnselected int) (*modelhubv1alpha1.Cl
 		objs = append(objs, &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:   nsName,
-				Labels: map[string]string{"workspace.scclabs.dev/enabled": "true"},
+				Labels: map[string]string{"modelhub.scclabs.dev/enabled": "true"},
 			},
 		})
-		proj := projector.ForPool(pool, nsName)
-		pv := proj.PersistentVolume()
-		pvc := proj.PersistentVolumeClaim()
+		proj := projector.ForPoolTemplate(pool)
+		pv := proj.PersistentVolume(nsName)
+		pvc := proj.PersistentVolumeClaim(nsName)
 		pvc.UID = types.UID(fmt.Sprintf("pvc-uid-%05d", i))
 		pvc.Status.Phase = corev1.ClaimBound
 		pv.Spec.ClaimRef.UID = pvc.UID
 		objs = append(objs, pv, pvc)
 
 		// Another pool's volumes in the same namespace (tests index vs full scan).
-		op := projector.ForPool(otherPool, nsName)
-		opv := op.PersistentVolume()
-		opvc := op.PersistentVolumeClaim()
+		op := projector.ForPoolTemplate(otherPool)
+		opv := op.PersistentVolume(nsName)
+		opvc := op.PersistentVolumeClaim(nsName)
 		opvc.UID = types.UID(fmt.Sprintf("other-pvc-uid-%05d", i))
 		opvc.Status.Phase = corev1.ClaimBound
 		opv.Spec.ClaimRef.UID = opvc.UID
@@ -328,11 +328,11 @@ func BenchmarkCacheTransformMemory(b *testing.B) {
 		out := make([]any, 0, n*3)
 		for i := range n {
 			nsName := fmt.Sprintf("ws-%05d", i)
-			lastApplied := fmt.Sprintf(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":%q,"labels":{"workspace.scclabs.dev/enabled":"true"},"padding":%q}}`, nsName, strings.Repeat("x", 512))
+			lastApplied := fmt.Sprintf(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":%q,"labels":{"modelhub.scclabs.dev/enabled":"true"},"padding":%q}}`, nsName, strings.Repeat("x", 512))
 			ns := &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:        nsName,
-					Labels:      map[string]string{"workspace.scclabs.dev/enabled": "true"},
+					Labels:      map[string]string{"modelhub.scclabs.dev/enabled": "true"},
 					Annotations: map[string]string{corev1.LastAppliedConfigAnnotation: lastApplied},
 					Finalizers:  []string{"kubernetes"},
 					ManagedFields: []metav1.ManagedFieldsEntry{

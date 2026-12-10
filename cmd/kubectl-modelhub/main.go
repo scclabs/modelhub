@@ -79,7 +79,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 	fs.StringVar(&lora, "lora", "", "optional LoRA adapter name[:version] for mount-snippet")
 	fs.BoolVar(&injectServingEnv, "inject-serving-env", false, "enable injectServingEnv in mount-snippet")
 	fs.StringVar(&kind, "kind", string(modelhubv1alpha1.MountKindClusterModel), "ClusterModel or Model")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(args, fs)); err != nil {
 		return err
 	}
 
@@ -348,6 +348,36 @@ func splitModelVersion(s string) (string, string) {
 		return name, ver
 	}
 	return s, ""
+}
+
+// reorderFlags moves flag arguments before positional arguments so users can write
+// either "kubectl modelhub usage -n ns model" or "kubectl modelhub usage model -n ns".
+func reorderFlags(args []string, fs *flag.FlagSet) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") {
+				if f := fs.Lookup(name); f != nil {
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 < len(args) {
+							i++
+							flags = append(flags, args[i])
+						}
+					}
+				}
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
 }
 
 func newClient() (client.Client, error) {

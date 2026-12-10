@@ -132,9 +132,12 @@ func defaultHTTPClient() *http.Client {
 			if orig.Scheme == schemeHTTPS && req.URL.Scheme != schemeHTTPS {
 				return fmt.Errorf("refusing redirect downgrade from https to %s", req.URL.Scheme)
 			}
-			// Never leak hub bearer tokens to third-party CDNs or presigned S3 hosts.
+			// Never leak hub bearer tokens or AWS signature headers to third-party hosts.
 			if !strings.EqualFold(req.URL.Host, orig.Host) {
 				req.Header.Del("Authorization")
+				req.Header.Del("X-Amz-Security-Token")
+				req.Header.Del("X-Amz-Date")
+				req.Header.Del("X-Amz-Content-Sha256")
 			}
 			return nil
 		},

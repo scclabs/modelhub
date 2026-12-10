@@ -56,13 +56,13 @@ func BenchmarkPodMutatorHandle(b *testing.B) {
 			objs = append(objs,
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 					Name:   "ws-tenant",
-					Labels: map[string]string{"workspace.scclabs.dev/enabled": "true"},
+					Labels: map[string]string{"modelhub.scclabs.dev/enabled": "true"},
 				}},
 				&modelhubv1alpha1.ClusterModelPool{
 					ObjectMeta: metav1.ObjectMeta{Name: "pub"},
 					Spec: modelhubv1alpha1.ClusterModelPoolSpec{
 						NamespaceSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{"workspace.scclabs.dev/enabled": "true"},
+							MatchLabels: map[string]string{"modelhub.scclabs.dev/enabled": "true"},
 						},
 						Capacity: resource.MustParse("100Ti"),
 						Source: modelhubv1alpha1.PoolVolumeSource{
@@ -136,7 +136,7 @@ func BenchmarkPodMutatorWildcardPools(b *testing.B) {
 			objs = append(objs, &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:   "ws-tenant",
-					Labels: map[string]string{"workspace.scclabs.dev/enabled": "true"},
+					Labels: map[string]string{"modelhub.scclabs.dev/enabled": "true"},
 				},
 			})
 			for i := range n {
@@ -149,7 +149,7 @@ func BenchmarkPodMutatorWildcardPools(b *testing.B) {
 					ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pool-%05d", i)},
 					Spec: modelhubv1alpha1.ClusterModelPoolSpec{
 						NamespaceSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{"workspace.scclabs.dev/enabled": labelVal},
+							MatchLabels: map[string]string{"modelhub.scclabs.dev/enabled": labelVal},
 						},
 						Capacity: resource.MustParse("10Ti"),
 						Source: modelhubv1alpha1.PoolVolumeSource{
@@ -239,7 +239,7 @@ func BenchmarkPodMutatorWildcardPoolsIndexedCache(b *testing.B) {
 					ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pool-%05d", i)},
 					Spec: modelhubv1alpha1.ClusterModelPoolSpec{
 						NamespaceSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{"workspace.scclabs.dev/enabled": labelVal},
+							MatchLabels: map[string]string{"modelhub.scclabs.dev/enabled": labelVal},
 						},
 						Capacity: resource.MustParse("10Ti"),
 						Source: modelhubv1alpha1.PoolVolumeSource{
@@ -254,7 +254,7 @@ func BenchmarkPodMutatorWildcardPoolsIndexedCache(b *testing.B) {
 					ns: &corev1.Namespace{
 						ObjectMeta: metav1.ObjectMeta{
 							Name:   "ws-tenant",
-							Labels: map[string]string{"workspace.scclabs.dev/enabled": "true"},
+							Labels: map[string]string{"modelhub.scclabs.dev/enabled": "true"},
 						},
 					},
 				},

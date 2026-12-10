@@ -30,7 +30,7 @@ func TestCacheTransformsStripHeavyMetadata(t *testing.T) {
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        "ws-1",
-			Labels:      map[string]string{"workspace.scclabs.dev/enabled": "true"},
+			Labels:      map[string]string{"modelhub.scclabs.dev/enabled": "true"},
 			Annotations: map[string]string{corev1.LastAppliedConfigAnnotation: `{"big":"json"}`, "extra": "val"},
 			Finalizers:  []string{"kubernetes"},
 			ManagedFields: []metav1.ManagedFieldsEntry{
@@ -45,7 +45,7 @@ func TestCacheTransformsStripHeavyMetadata(t *testing.T) {
 		t.Fatalf("TransformNamespace: %v", err)
 	}
 	gotNS := gotObj.(*corev1.Namespace)
-	if gotNS.Name != "ws-1" || gotNS.Labels["workspace.scclabs.dev/enabled"] != "true" {
+	if gotNS.Name != "ws-1" || gotNS.Labels["modelhub.scclabs.dev/enabled"] != "true" {
 		t.Fatalf("identity/labels lost: %+v", gotNS)
 	}
 	if gotNS.ManagedFields != nil || gotNS.Annotations != nil || gotNS.Finalizers != nil || gotNS.Status.Phase != "" {

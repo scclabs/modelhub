@@ -368,6 +368,7 @@ func runGC(ctx context.Context, o options) error {
 	}
 	res, err := publish.GC(ctx, publish.GCOptions{
 		Root:              o.root,
+		Namespace:         o.namespace,
 		DryRun:            o.dryRun,
 		StagingTTL:        o.stagingTTL,
 		BlobGracePeriod:   o.blobGrace,

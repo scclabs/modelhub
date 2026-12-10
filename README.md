@@ -4,16 +4,20 @@
 
 ## 核心能力
 
-- **Shadow PV/PVC 投影与自愈**：按 `namespaceSelector` 为租户 Namespace 投影只读 `modelhub-pool-<pool>` PVC，自动修复标签、`mountOptions`、`Retain` 与 `Released` 状态漂移，并通过 `ValidatingAdmissionPolicy` 防护租户篡改。
-- **Pod Webhook 无侵入注入**：读取 `modelhub.scclabs.dev/mounts` 注解，注入只读 `volumeMount` 与环境变量（`MODEL_<NAME>_DIR`、`MODELHUB_POOL_<POOL>_DIR`），并校验 LoRA 与基座版本一致性。
-- **`modelhub-publish` 发布流水线**：支持 HuggingFace / ModelScope 断点续传下载、pickle/训练状态/软链逃逸预检、内容摘要计算、`blobs/sha256/` 硬链接去重与原子发布。
+- **Shadow PV/PVC 投影与自愈**：按 `namespaceSelector` 为租户 Namespace 投影只读 `modelhub-pool-<pool>` PVC（支持 `Public` 共享池与 `TenantManaged` 按 `{namespace}` 隔离根目录的私有池），自动修复漂移与 `Released` 状态，并通过 `ValidatingAdmissionPolicy` 防护卷与 `ephemeralContainers` 篡改。
+- **Pod Webhook 无侵入注入**：读取 `modelhub.scclabs.dev/mounts` 注解，支持 `ClusterModel`、租户私有 `Model`（含基座 + LoRA 组合）与整池/通配池挂载，支持 `accessPolicy` 准入与许可门禁、`injectServingEnv` 推理契约环境变量注入与 `ModelWarmup` 软亲和调度。
+- **声明式同步与发布流水线**：提供 `ModelSyncJob` CRD 与 `modelhub-publish` CLI，支持 HuggingFace / ModelScope / S3 / OCI 断点续传下载、严格安全预检、摘要校验（`verify`）、去重与回收（`gc`）、租户模型晋升（`promote`）、GitOps 导出（`export`）与缓存预热（`warmup`）。
+- **可观测性与运维插件**：内置业务 Prometheus 指标、`ServiceMonitor`、`PrometheusRule` 与 `kubectl-modelhub` 插件（`list`/`describe`/`usage`/`mount-snippet`/`doctor`）。
 
 ## CRD 概览
 
 | 资源 | Group / Version | 简称 | 作用域 | 说明 |
 |---|---|---|---|---|
-| `ClusterModelPool` | `modelhub.scclabs.dev/v1alpha1` | `cmpool` | Cluster | 声明共享存储源（NFS/CSI）与 `namespaceSelector`，管理 Shadow PV/PVC 投影 |
-| `ClusterModel` | `modelhub.scclabs.dev/v1alpha1` | `cmodel` | Cluster | 声明模型版本、基座引用、`servingProfile` 与 `Ready`/`Deprecated` 状态 |
+| `ClusterModelPool` | `modelhub.scclabs.dev/v1alpha1` | `cmpool` | Cluster | 声明共享存储源（NFS/CSI，支持 `Public` / `TenantManaged`）与 `namespaceSelector`，管理 Shadow PV/PVC 投影 |
+| `ClusterModel` | `modelhub.scclabs.dev/v1alpha1` | `cmodel` | Cluster | 声明公共模型版本、基座引用、`accessPolicy`、`servingProfile`、活跃引用追踪与 `Ready`/`Deprecated` 状态 |
+| `Model` | `modelhub.scclabs.dev/v1alpha1` | `model` | Namespaced | 声明租户命名空间级私有模型（绑定 `TenantManaged` 池，严格按命名空间隔离） |
+| `ModelSyncJob` | `modelhub.scclabs.dev/v1alpha1` | `msync` | Namespaced | 在管理员命名空间声明式编排多源下载、预检、去重与发布流水线 |
+| `ModelWarmup` | `modelhub.scclabs.dev/v1alpha1` | `mwarmup` | Cluster | 声明式预热节点 Page Cache / CSI 客户端缓存并打标签，供 Webhook 注入软亲和调度 |
 
 ## 快速开始
 

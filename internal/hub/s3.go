@@ -127,9 +127,10 @@ func downloadS3(ctx context.Context, hc *http.Client, opts Options) (*Result, er
 }
 
 func listS3(ctx context.Context, hc *http.Client, base, bucket, prefix, region string, opts Options) ([]File, error) {
+	const maxPages = 10000
 	var files []File
 	var token string
-	for {
+	for range maxPages {
 		q := url.Values{}
 		q.Set("list-type", "2")
 		if prefix != "" {

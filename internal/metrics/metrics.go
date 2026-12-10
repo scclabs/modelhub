@@ -111,6 +111,12 @@ func DeletePoolMetrics(pool string) {
 	PoolReady.DeleteLabelValues(pool)
 }
 
+// DeleteModelMetrics removes per-model gauge series when a model is deleted.
+func DeleteModelMetrics(kind, model string) {
+	ModelVersions.DeletePartialMatch(prometheus.Labels{labelKind: kind, labelModel: model})
+	ModelActivePods.DeletePartialMatch(prometheus.Labels{labelKind: kind, labelModel: model})
+}
+
 // ObserveCertExpiry reads tls.crt from certDir and updates CertExpiryTimestampSeconds.
 func ObserveCertExpiry(certDir, secretName string) error {
 	data, err := os.ReadFile(filepath.Join(certDir, "tls.crt"))

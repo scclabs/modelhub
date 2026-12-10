@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -46,6 +45,7 @@ import (
 type ClusterModelReconciler struct {
 	client.Client
 	Scheme                  *runtime.Scheme
+	Usage                   *UsageTracker
 	MaxConcurrentReconciles int
 }
 
@@ -53,7 +53,7 @@ type ClusterModelReconciler struct {
 // +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=clustermodels/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 
-// BaseModelRefIndex indexes ClusterModels by spec.baseModelRef.name.
+// BaseModelRefIndex indexes ClusterModels and Models by spec.baseModelRef.name.
 const BaseModelRefIndex = "spec.baseModelRef.name"
 
 // PoolLabelIndex indexes managed shadow PVs and PVCs by their pool label.
@@ -73,58 +73,37 @@ const (
 func (r *ClusterModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	m := &modelhubv1alpha1.ClusterModel{}
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-
-	var ready int32
-	stateCounts := map[modelhubv1alpha1.ModelVersionState]int{
-		modelhubv1alpha1.VersionStatePreparing:  0,
-		modelhubv1alpha1.VersionStateReady:      0,
-		modelhubv1alpha1.VersionStateDeprecated: 0,
-	}
-	for i := range m.Spec.Versions {
-		st := m.Spec.Versions[i].State
-		if st == "" {
-			st = modelhubv1alpha1.VersionStatePreparing
+		if apierrors.IsNotFound(err) {
+			metrics.DeleteModelMetrics(string(modelhubv1alpha1.MountKindClusterModel), req.Name)
+			return ctrl.Result{}, nil
 		}
-		stateCounts[st]++
-		if m.Spec.Versions[i].Mountable() {
-			ready++
+		return ctrl.Result{}, err
+	}
+
+	ready := summarizeModelVersions(modelhubv1alpha1.MountKindClusterModel, m.Name, m.Spec.PoolRef, m.Spec.Versions)
+
+	var (
+		usage []modelhubv1alpha1.VersionUsage
+		err   error
+	)
+	if r.Usage != nil {
+		usage = r.Usage.Get(modelhubv1alpha1.MountKindClusterModel, "", m.Name)
+	} else {
+		usage, err = computeVersionUsageFallback(ctx, r.Client, "", modelhubv1alpha1.MountKindClusterModel, m.Name)
+		if err != nil {
+			return ctrl.Result{}, err
 		}
 	}
-	for st, cnt := range stateCounts {
-		metrics.ModelVersions.WithLabelValues(string(modelhubv1alpha1.MountKindClusterModel), m.Name, m.Spec.PoolRef, string(st)).Set(float64(cnt))
-	}
 
-	usage, err := computeVersionUsage(ctx, r.Client, "", modelhubv1alpha1.MountKindClusterModel, m.Name, m.Spec.Versions)
+	poolCond, err := resolvePoolCondition(ctx, r.Client, m.Spec.PoolRef, modelhubv1alpha1.PoolPurposePublic, "PoolNotPublic", m.Generation)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	for i := range usage {
-		metrics.ModelActivePods.WithLabelValues(string(modelhubv1alpha1.MountKindClusterModel), m.Name, usage[i].Version).Set(float64(usage[i].ActivePods))
-	}
-
-	poolCond, err := r.poolCondition(ctx, m)
+	baseCond, err := resolveBaseModelCondition(ctx, r.Client, "", m.EffectiveArtifactType(), m.Spec.BaseModelRef, m.Generation)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	baseCond, err := r.baseModelCondition(ctx, m)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	readyCond := metav1.Condition{Type: modelhubv1alpha1.ModelConditionReady, ObservedGeneration: m.Generation}
-	switch {
-	case poolCond.Status != metav1.ConditionTrue:
-		readyCond.Status, readyCond.Reason, readyCond.Message = metav1.ConditionFalse, poolCond.Reason, poolCond.Message
-	case baseCond.Status != metav1.ConditionTrue:
-		readyCond.Status, readyCond.Reason, readyCond.Message = metav1.ConditionFalse, baseCond.Reason, baseCond.Message
-	case ready == 0:
-		readyCond.Status, readyCond.Reason, readyCond.Message = metav1.ConditionFalse, "NoReadyVersion", "no version is Ready or Deprecated"
-	default:
-		readyCond.Status, readyCond.Reason = metav1.ConditionTrue, "Ready"
-		readyCond.Message = fmt.Sprintf("%d mountable version(s)", ready)
-	}
+	readyCond := buildReadyCondition(m.Generation, ready, poolCond, baseCond)
 
 	if !modelStatusChanged(&m.Status, m.Generation, ready, usage, poolCond, baseCond, readyCond) {
 		return ctrl.Result{}, nil
@@ -140,13 +119,12 @@ func (r *ClusterModelReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{}, r.Status().Patch(ctx, m, client.MergeFrom(orig))
 }
 
-func computeVersionUsage(
+func computeVersionUsageFallback(
 	ctx context.Context,
 	c client.Reader,
 	namespace string,
 	kind modelhubv1alpha1.MountKind,
 	modelName string,
-	versions []modelhubv1alpha1.ModelVersion,
 ) ([]modelhubv1alpha1.VersionUsage, error) {
 	pods := &corev1.PodList{}
 	opts := []client.ListOption{
@@ -158,10 +136,10 @@ func computeVersionUsage(
 	if err := c.List(ctx, pods, opts...); err != nil {
 		return nil, err
 	}
-	counts := make(map[string]int32, len(versions))
+	counts := make(map[string]int32)
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+		if !p.DeletionTimestamp.IsZero() || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			continue
 		}
 		raw := p.Annotations[modelhubv1alpha1.AnnotationResolved]
@@ -189,11 +167,7 @@ func computeVersionUsage(
 	now := metav1.Now()
 	out := make([]modelhubv1alpha1.VersionUsage, 0, len(counts))
 	for ver, n := range counts {
-		out = append(out, modelhubv1alpha1.VersionUsage{
-			Version:     ver,
-			ActivePods:  n,
-			LastUpdated: &now,
-		})
+		out = append(out, modelhubv1alpha1.VersionUsage{Version: ver, ActivePods: n, LastUpdated: &now})
 	}
 	slices.SortFunc(out, func(a, b modelhubv1alpha1.VersionUsage) int {
 		if a.Version < b.Version {
@@ -220,79 +194,17 @@ func versionUsageEqual(a, b []modelhubv1alpha1.VersionUsage) bool {
 }
 
 func modelStatusChanged(st *modelhubv1alpha1.ClusterModelStatus, gen int64, ready int32, usage []modelhubv1alpha1.VersionUsage, conds ...metav1.Condition) bool {
-	if st.ObservedGeneration != gen || st.ReadyVersions != ready || !versionUsageEqual(st.VersionUsage, usage) || len(st.Conditions) != len(conds) {
+	if st.ObservedGeneration != gen || st.ReadyVersions != ready || !versionUsageEqual(st.VersionUsage, usage) {
 		return true
 	}
-	for i := range conds {
-		cur := meta.FindStatusCondition(st.Conditions, conds[i].Type)
-		if cur == nil || cur.Status != conds[i].Status || cur.Reason != conds[i].Reason ||
-			cur.Message != conds[i].Message || cur.ObservedGeneration != conds[i].ObservedGeneration {
-			return true
-		}
-	}
-	return false
-}
-
-func (r *ClusterModelReconciler) poolCondition(ctx context.Context, m *modelhubv1alpha1.ClusterModel) (metav1.Condition, error) {
-	c := metav1.Condition{Type: modelhubv1alpha1.ModelConditionPoolResolved, ObservedGeneration: m.Generation}
-	pool := &modelhubv1alpha1.ClusterModelPool{}
-	err := r.Get(ctx, types.NamespacedName{Name: m.Spec.PoolRef}, pool)
-	switch {
-	case apierrors.IsNotFound(err):
-		c.Status, c.Reason = metav1.ConditionFalse, reasonPoolNotFound
-		c.Message = fmt.Sprintf("ClusterModelPool %q not found", m.Spec.PoolRef)
-	case err != nil:
-		return c, err
-	case pool.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic:
-		c.Status, c.Reason = metav1.ConditionFalse, "PoolNotPublic"
-		c.Message = fmt.Sprintf("ClusterModelPool %q has purpose %s", pool.Name, pool.EffectivePurpose())
-	case !pool.DeletionTimestamp.IsZero():
-		c.Status, c.Reason = metav1.ConditionFalse, "PoolDeleting"
-		c.Message = fmt.Sprintf("ClusterModelPool %q is being deleted", pool.Name)
-	default:
-		c.Status, c.Reason, c.Message = metav1.ConditionTrue, reasonResolved, ""
-	}
-	return c, nil
-}
-
-func (r *ClusterModelReconciler) baseModelCondition(ctx context.Context, m *modelhubv1alpha1.ClusterModel) (metav1.Condition, error) {
-	c := metav1.Condition{Type: modelhubv1alpha1.ModelConditionBaseModelResolved, ObservedGeneration: m.Generation}
-	ref := m.Spec.BaseModelRef
-	if m.EffectiveArtifactType() == modelhubv1alpha1.ArtifactTypeFullWeight || ref == nil {
-		c.Status, c.Reason, c.Message = metav1.ConditionTrue, "NotApplicable", ""
-		return c, nil
-	}
-	base := &modelhubv1alpha1.ClusterModel{}
-	err := r.Get(ctx, types.NamespacedName{Name: ref.Name}, base)
-	switch {
-	case apierrors.IsNotFound(err):
-		c.Status, c.Reason = metav1.ConditionFalse, reasonBaseModelNotFound
-		c.Message = fmt.Sprintf("base ClusterModel %q not found", ref.Name)
-		return c, nil
-	case err != nil:
-		return c, err
-	}
-	if base.EffectiveArtifactType() != modelhubv1alpha1.ArtifactTypeFullWeight {
-		c.Status, c.Reason = metav1.ConditionFalse, reasonBaseModelNotFullWeight
-		c.Message = fmt.Sprintf("base ClusterModel %q is a %s, not FullWeight", ref.Name, base.EffectiveArtifactType())
-		return c, nil
-	}
-	v, ok := base.FindVersion(ref.Version)
-	switch {
-	case !ok:
-		c.Status, c.Reason = metav1.ConditionFalse, reasonBaseVersionNotFound
-		c.Message = fmt.Sprintf("base ClusterModel %q has no version %q", ref.Name, ref.Version)
-	case !v.Mountable():
-		c.Status, c.Reason = metav1.ConditionFalse, reasonBaseVersionNotReady
-		c.Message = fmt.Sprintf("base ClusterModel %q version %q is %s", ref.Name, ref.Version, v.State)
-	default:
-		c.Status, c.Reason, c.Message = metav1.ConditionTrue, reasonResolved, ""
-	}
-	return c, nil
+	return conditionsChanged(st.Conditions, conds...)
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ClusterModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Usage == nil {
+		r.Usage = NewUsageTracker()
+	}
 	byIndex := func(index string) handler.EventHandler {
 		return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 			list := &modelhubv1alpha1.ClusterModelList{}
@@ -307,42 +219,39 @@ func (r *ClusterModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return reqs
 		})
 	}
-	concurrency := r.MaxConcurrentReconciles
-	if concurrency <= 0 {
-		concurrency = 4
-	}
 	byMountedPod := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		pod, ok := obj.(*corev1.Pod)
 		if !ok {
 			return nil
 		}
-		raw := pod.Annotations[modelhubv1alpha1.AnnotationResolved]
-		if raw == "" {
-			return nil
-		}
-		var resolved []modelhubv1alpha1.ResolvedMount
-		if err := json.Unmarshal([]byte(raw), &resolved); err != nil {
-			return nil
-		}
-		seen := map[string]struct{}{}
-		var reqs []reconcile.Request
-		for i := range resolved {
-			rm := &resolved[i]
-			if rm.Kind == string(modelhubv1alpha1.MountKindClusterModel) && rm.Name != "" {
-				if _, dup := seen[rm.Name]; !dup {
-					seen[rm.Name] = struct{}{}
-					reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: rm.Name}})
-				}
-			}
+		targets := r.Usage.TargetsForPod(pod, modelhubv1alpha1.MountKindClusterModel)
+		reqs := make([]reconcile.Request, 0, len(targets))
+		for _, mk := range targets {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: mk.name}})
 		}
 		return reqs
 	})
+	podDeletePredicate := predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return true },
+		UpdateFunc: func(event.UpdateEvent) bool { return true },
+		DeleteFunc: func(e event.DeleteEvent) bool {
+			if pod, ok := e.Object.(*corev1.Pod); ok {
+				r.Usage.DeletePod(pod.UID)
+			}
+			return true
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+	concurrency := r.MaxConcurrentReconciles
+	if concurrency <= 0 {
+		concurrency = 4
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&modelhubv1alpha1.ClusterModel{}, builder.WithPredicates(specOrDeletingPredicate())).
 		Watches(&modelhubv1alpha1.ClusterModelPool{}, byIndex(PoolRefIndex), builder.WithPredicates(poolRelevantToModelsPredicate())).
 		// Adapters and draft models follow the state of their base model.
 		Watches(&modelhubv1alpha1.ClusterModel{}, byIndex(BaseModelRefIndex), builder.WithPredicates(specOrDeletingPredicate())).
-		Watches(&corev1.Pod{}, byMountedPod).
+		Watches(&corev1.Pod{}, byMountedPod, builder.WithPredicates(podDeletePredicate)).
 		WithOptions(ctrlpkg.Options{MaxConcurrentReconciles: concurrency}).
 		Named("clustermodel").
 		Complete(r)

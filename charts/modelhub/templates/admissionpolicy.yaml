@@ -74,6 +74,10 @@ spec:
         apiVersions: [v1]
         operations: [CREATE]
         resources: [pods]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods/ephemeralcontainers]
   matchConditions:
     - name: has-modelhub-pool-pvc
       expression: >-

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -28,12 +29,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/internal/selection"
 )
 
 // SetupModelWebhookWithManager registers the namespaced Model validator.
-func SetupModelWebhookWithManager(mgr ctrl.Manager) error {
+func SetupModelWebhookWithManager(mgr ctrl.Manager, excluded selection.Excluded) error {
 	return ctrl.NewWebhookManagedBy(mgr, &modelhubv1alpha1.Model{}).
-		WithValidator(&ModelValidator{Client: mgr.GetClient()}).
+		WithValidator(&ModelValidator{Client: mgr.GetClient(), Excluded: excluded}).
 		Complete()
 }
 
@@ -41,7 +43,8 @@ func SetupModelWebhookWithManager(mgr ctrl.Manager) error {
 
 // ModelValidator validates namespaced tenant-managed Models.
 type ModelValidator struct {
-	Client client.Reader
+	Client   client.Reader
+	Excluded selection.Excluded
 }
 
 // ValidateCreate implements admission.Validator.
@@ -85,6 +88,18 @@ func (v *ModelValidator) validatePool(ctx context.Context, m *modelhubv1alpha1.M
 	}
 	if !pool.DeletionTimestamp.IsZero() {
 		return fmt.Errorf("spec.poolRef: ClusterModelPool %q is being deleted", m.Spec.PoolRef)
+	}
+	// S3: Enforce that the Model's namespace is selected by the TenantManaged pool.
+	ns := &corev1.Namespace{}
+	if err := v.Client.Get(ctx, types.NamespacedName{Name: m.Namespace}, ns); err != nil {
+		return fmt.Errorf("lookup namespace %q: %w", m.Namespace, err)
+	}
+	ok, err := selection.Selects(pool, ns, v.Excluded)
+	if err != nil {
+		return fmt.Errorf("spec.poolRef: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("spec.poolRef: ClusterModelPool %q is not available in namespace %q", m.Spec.PoolRef, m.Namespace)
 	}
 	return nil
 }

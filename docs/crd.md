@@ -1,6 +1,6 @@
 # CRD 参考
 
-API Group 为 `modelhub.scclabs.dev/v1alpha1`，提供两个集群级 CRD：`ClusterModelPool`（简称 `cmpool`）与 `ClusterModel`（简称 `cmodel`）。最低要求 Kubernetes 1.30（依赖 Webhook `matchConditions`、`ValidatingAdmissionPolicy` 与 CRD CEL 规则）。
+API Group 为 `modelhub.scclabs.dev/v1alpha1`，提供五个 CRD：`ClusterModelPool`（`cmpool`）、`ClusterModel`（`cmodel`）、`Model`（`model`，Namespaced）、`ModelSyncJob`（`msync`，Namespaced）与 `ModelWarmup`（`mwarmup`，Cluster）。最低要求 Kubernetes 1.30（依赖 Webhook `matchConditions`、`ValidatingAdmissionPolicy` 与 CRD CEL 规则）。
 
 ## ClusterModelPool
 
@@ -14,7 +14,7 @@ spec:
   capacity: 200Ti                # 写入 Shadow PV/PVC 的名义容量，不分配存储
   namespaceSelector:             # 必填；{} 选择除排除列表外的所有 Namespace
     matchLabels:
-      workspace.scclabs.dev/enabled: "true"
+      modelhub.scclabs.dev/enabled: "true"
   storageClassName: modelhub-static   # 仅用于隔离动态 Provisioner，无需真实存在
   mountOptions: [nfsvers=4.1, nconnect=8, rsize=1048576]
   source:
@@ -30,7 +30,7 @@ spec:
 
 | 字段 | 说明 |
 |---|---|
-| `purpose` | 当前只支持 `Public`（默认），`TenantManaged` 预留；不可变 |
+| `purpose` | `Public`（默认，公共模型池）或 `TenantManaged`（租户隔离池，强制 CSI `volumeAttributes` 或 NFS `path` 包含 `{namespace}` 以保证存储根目录硬隔离）；不可变 |
 | `displayName` | ≤256 字符，展示用 |
 | `namespaceSelector` | 必填的 `LabelSelector`；`{}` 表示所有未被排除的 Namespace；终止中的 Namespace 永不选择 |
 | `capacity` | 必填，写入 PV/PVC 的容量；不可变 |
@@ -100,7 +100,8 @@ LoRA / Draft 模型必须设置 `baseModelRef: {name, version}`（指向 `FullWe
 | `unsafeSerialization` | 目录含 pickle 权重（`.bin`/`.pt`/`.pth`/`.ckpt`/`.pkl`）时为 true，挂载时告警 |
 | `servingProfile` | 推理契约：`architecture`、`parameterSize`、`precision`、`serializationFormat`、`requiresTrustRemoteCode`、`minVRAMGiB`、`maxPositionEmbeddings`、`hasChatTemplate`、`recommendedEngine`、`recommendedTensorParallel`、`recommendedExtraArgs` |
 | `loraSpec` | `rank`、`alpha`、`targetModules`（来自 `adapter_config.json`） |
-| `lineage` | `sourceType`（`TrainTask`/`DevBox`/`HuggingFace`/`ModelScope`/`Quantization`/`Manual`）、`trainTaskRef`、`parentModelRef`、`externalRevision`、`evaluations`（≤64） |
+| `lineage` | `sourceType`（`Training`/`Interactive`/`HuggingFace`/`ModelScope`/`S3`/`OCI`/`Quantization`/`Manual`）、`originRef`、`parentModelRef`、`externalRevision`、`evaluations`（≤64） |
+| `accessPolicy`（在 `ClusterModel.spec` 下） | 可选准入级访问控制：`namespaceSelector` 与 `requireLicenseAcceptance`（要求 Pod 带 `modelhub.scclabs.dev/accept-license` 注解）。注：属于准入层软控制，硬隔离仍需独立 `ClusterModelPool` |
 
 ### 准入与不可变规则
 
@@ -111,4 +112,24 @@ LoRA / Draft 模型必须设置 `baseModelRef: {name, version}`（指向 `FullWe
 
 ### status
 
-`readyVersions` 统计 `Ready` + `Deprecated` 版本数；`conditions` 为 `PoolResolved`（`PoolNotFound`/`PoolNotPublic`/`PoolDeleting`）、`BaseModelResolved`（`BaseModelNotFound`/`BaseModelNotFullWeight`/`BaseVersionNotFound`/`BaseVersionNotReady`）与 `Ready`（`NoReadyVersion`）。
+`readyVersions` 统计 `Ready` + `Deprecated` 版本数；`versionUsage` 增量统计各版本当前活跃 Pod 数；`conditions` 为 `PoolResolved`、`BaseModelResolved` 与 `Ready`。
+
+## Model（Namespaced）
+
+租户命名空间级私有模型（简称 `model`），规格与不可变规则与 `ClusterModel` 一致：
+- `spec.poolRef` 必须指向 `purpose: TenantManaged` 且选中当前 Namespace 的池；
+- `spec.baseModelRef` 支持引用集群级 `ClusterModel`（默认）或同 Namespace 下的 `Model`（`kind: Model`）；
+- Pod 注解中使用 `{"kind": "Model", "name": "...", "mountPath": "..."}` 挂载，绝不跨命名空间查找。
+
+## ModelSyncJob（Namespaced）
+
+声明式模型同步与发布任务（简称 `msync`），仅允许在 `--sync-namespace`（默认为 release Namespace）中运行：
+- `spec.source` 支持 `HuggingFace`、`ModelScope`、`S3`、`OCI` 四种源与 `secretRef`；
+- `spec.rwVolumeSource` 仅允许 `persistentVolumeClaim`、`nfs` 或 `csi`（严禁 `hostPath` 等危险卷源）；
+- 控制器强制以 PSA `restricted` 安全上下文启动同步 Job，校验目标模型 `poolRef` 一致性并按 `--max-concurrent-syncs-per-pool` 限流。
+
+## ModelWarmup（Cluster）
+
+声明式节点缓存预热（简称 `mwarmup`）：
+- 按 `spec.nodeSelector` 在目标 Ready 节点上创建只读、禁用 SA Token（`automountServiceAccountToken: false`）的 PSA `restricted` 预热 Job，执行 `/modelhub-publish warmup --dir=/model`；
+- 完成后为节点打上 `modelhub.scclabs.dev/warmed-<hash>=true` 标签，Pod Webhook 通过无锁 `WarmupIndex` 零开销注入软节点亲和；删除 `ModelWarmup` 时通过 Finalizer 自动清理节点标签。

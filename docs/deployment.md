@@ -37,8 +37,10 @@ kubectl -n modelhub-system logs deploy/modelhub | tail
 | `admissionPolicy.enabled` | `true` | 部署保护受管 PV/PVC 的 `ValidatingAdmissionPolicy` |
 | `admissionPolicy.exemptGroups` | `[system:masters]` | 仍可修改/删除受管卷的组（控制器与 kube-system ServiceAccount 始终放行） |
 | `rbac.modelViewer.bindAuthenticated` | `false` | 把只读 ClusterRole 绑定到 `system:authenticated` |
-| `rbac.modelViewer.aggregateToWorkspaceMember` | `true` | 给只读 ClusterRole 打 `workspace.scclabs.dev/aggregate-to-member=view` 以便聚合 |
-| `metrics.enabled` / `metrics.port` | `false` / `8443` | 控制器指标（HTTPS + authn/authz） |
+| `rbac.modelViewer.additionalLabels` | `{}` | 为只读 ClusterRole 追加自定义标签（可用于外部 RBAC 聚合） |
+| `syncNamespace` | `""`（默认 release Namespace） | 允许运行 `ModelSyncJob` 的管理员命名空间 |
+| `metrics.enabled` / `metrics.port` | `false` / `8443` | 控制器指标（HTTPS + authn/authz，开启时自动创建 `metrics-reader` ClusterRole 与 Service） |
+| `metrics.serviceMonitor.enabled` / `metrics.prometheusRule.enabled` | `false` / `false` | 渲染 Prometheus Operator `ServiceMonitor` 与内置 `PrometheusRule` 告警 |
 | `logLevel` | `info` | `--zap-log-level` |
 | `pdb.enabled` / `pdb.minAvailable` | `true` / `1` | 仅在 `replicaCount > 1` 时渲染 |
 | `resources` | requests `100m`/`128Mi`，limits `500m`/`256Mi` | 管理器资源 |
@@ -57,7 +59,10 @@ kubectl -n modelhub-system logs deploy/modelhub | tail
 | `--cert-secret` / `--cert-service-name` | `modelhub-webhook-cert` / `modelhub-webhook` | Chart 会传入实际名称 |
 | `--mutating-webhook-configuration` / `--validating-webhook-configuration` | `modelhub-mutating` / `modelhub-validating` | 需要注入 `caBundle` 的配置名 |
 | `--kube-api-qps` / `--kube-api-burst` | `100` / `200` | Kubernetes API 客户端速率限制 |
-| `--pool-concurrency` / `--model-concurrency` | `2` / `4` | `ClusterModelPool` 与 `ClusterModel` 控制器最大并发 reconcile 数 |
+| `--pool-concurrency` / `--model-concurrency` | `2` / `4` | `ClusterModelPool` 与 `ClusterModel`/`Model` 控制器最大并发 reconcile 数 |
+| `--publish-image` | `MODELHUB_PUBLISH_IMAGE` | `ModelSyncJob` 与 `ModelWarmup` 默认使用的发布镜像 |
+| `--sync-namespace` | `POD_NAMESPACE` | 允许运行 `ModelSyncJob` 的命名空间 |
+| `--max-concurrent-syncs-per-pool` | `2` | 单个池同时运行的 `ModelSyncJob` 最大并发数 |
 | `--zap-log-level` | `info` | 日志级别 |
 
 环境变量 `ENABLE_WEBHOOKS=false` 可关闭全部 Webhook（`make run` 使用），此时只能直接挂载 Shadow PVC。
@@ -65,14 +70,31 @@ kubectl -n modelhub-system logs deploy/modelhub | tail
 ## `modelhub-publish` CLI
 
 ```text
-modelhub-publish download    (--out DIR | --root DIR --model NAME --version V) --repo-id ORG/REPO
-                             [--provider HuggingFace|ModelScope] [--revision REV] [--endpoint URL]
-                             [--include GLOBS] [--exclude GLOBS] [--concurrency N]
+modelhub-publish download    (--out DIR | --root DIR --model NAME --version V)
+                             [--provider HuggingFace|ModelScope|S3|OCI] [--repo-id ORG/REPO]
+                             [--bucket BUCKET --prefix PREFIX --region REGION]
+                             [--revision REV] [--endpoint URL] [--include GLOBS] [--exclude GLOBS] [--concurrency N]
 modelhub-publish inspect     --dir DIR [--artifact-type T] [--allow-unsafe-formats] [--digest=false]
 modelhub-publish publish     --root DIR --model NAME --version V [--register] [--set-default]
                              [--dedup] [--allow-unsafe-formats] [--include-training-states]
 modelhub-publish set-default --root DIR --model NAME --version V
 modelhub-publish deprecate   --model NAME --version V
+modelhub-publish gc          --root DIR [--dry-run=true] [--staging-ttl 24h] [--blob-grace 1h] [--prune-unregistered] [--namespace NS]
+modelhub-publish verify      --root DIR [--model NAME] [--version V] [--pool POOL] [--concurrency N]
+modelhub-publish promote     --from-root DIR --to-root DIR --namespace NS --model NAME --version V --to-pool POOL
+                             [--to-model NAME] [--to-version V] [--set-default] [--dedup]
+modelhub-publish export      --out DIR [--pool POOL] [--model NAME]
+modelhub-publish warmup      --dir DIR [--concurrency N]
+```
+
+## `kubectl-modelhub` 运维插件
+
+```text
+kubectl modelhub list          [--pool POOL] [--category CAT] [--ready-only] [-n NS]
+kubectl modelhub describe      <model>[:version] [-n NS]
+kubectl modelhub usage         <model>[:version] [-n NS]
+kubectl modelhub mount-snippet <model>[:version] [--mount-path /models/base] [--lora NAME[:V]] [--inject-serving-env]
+kubectl modelhub doctor        [pool]
 ```
 
 - `--root` 是包含 `staging/`、`published/`、`blobs/` 的池根目录，必须在运行处可写；集群访问使用 `KUBECONFIG` 或 Pod 内 ServiceAccount，需要 chart 中 `<release>-admin` 的权限。`--skip-api` 只操作文件系统。

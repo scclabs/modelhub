@@ -110,3 +110,23 @@ webhooks:
     resources:
     - modelsyncjobs
   sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-modelhub-scclabs-dev-v1alpha1-modelwarmup
+  failurePolicy: Fail
+  name: vmodelwarmup-v1alpha1.modelhub.scclabs.dev
+  rules:
+  - apiGroups:
+    - modelhub.scclabs.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - modelwarmups
+  sideEffects: None

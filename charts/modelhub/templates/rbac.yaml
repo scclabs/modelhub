@@ -122,8 +122,8 @@ metadata:
   name: {{ include "modelhub.fullname" . }}-model-viewer
   labels:
     {{- include "modelhub.labels" . | nindent 4 }}
-    {{- if .Values.rbac.modelViewer.aggregateToWorkspaceMember }}
-    workspace.scclabs.dev/aggregate-to-member: view
+    {{- with .Values.rbac.modelViewer.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
     {{- end }}
 rules:
   - apiGroups: [modelhub.scclabs.dev]

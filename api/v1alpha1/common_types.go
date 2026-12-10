@@ -44,14 +44,16 @@ const (
 )
 
 // SourceType identifies how a model version was produced.
-// +kubebuilder:validation:Enum=TrainTask;DevBox;HuggingFace;ModelScope;Quantization;Manual
+// +kubebuilder:validation:Enum=Training;Interactive;HuggingFace;ModelScope;S3;OCI;Quantization;Manual
 type SourceType string
 
 const (
-	SourceTypeTrainTask    SourceType = "TrainTask"
-	SourceTypeDevBox       SourceType = "DevBox"
+	SourceTypeTraining     SourceType = "Training"
+	SourceTypeInteractive  SourceType = "Interactive"
 	SourceTypeHuggingFace  SourceType = "HuggingFace"
 	SourceTypeModelScope   SourceType = "ModelScope"
+	SourceTypeS3           SourceType = "S3"
+	SourceTypeOCI          SourceType = "OCI"
 	SourceTypeQuantization SourceType = "Quantization"
 	SourceTypeManual       SourceType = "Manual"
 )
@@ -127,7 +129,7 @@ type LoRASpec struct {
 	TargetModules []string `json:"targetModules,omitempty"`
 }
 
-// ServingProfile defines the runtime inference contract consumed by infersvc (vLLM / SGLang).
+// ServingProfile defines the runtime inference contract consumed by inference engines (e.g. vLLM, SGLang, Triton).
 type ServingProfile struct {
 	// Architecture is the model architecture class (e.g. Qwen3ForCausalLM).
 	// +optional
@@ -177,18 +179,20 @@ type ServingProfile struct {
 	RecommendedExtraArgs []string `json:"recommendedExtraArgs,omitempty"`
 }
 
-// TrainTaskReference records lineage back to a TrainPilot TrainTask.
-type TrainTaskReference struct {
+// OriginReference records generic provenance back to an originating workload or external job.
+type OriginReference struct {
+	// +optional
+	Kind string `json:"kind,omitempty"`
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 	// +optional
 	Name string `json:"name,omitempty"`
 	// +optional
-	TaskID string `json:"taskID,omitempty"`
+	UID string `json:"uid,omitempty"`
 	// +optional
 	RunID string `json:"runID,omitempty"`
 	// +optional
-	GlobalStep int64 `json:"globalStep,omitempty"`
+	Step int64 `json:"step,omitempty"`
 }
 
 // EvaluationRecord captures a benchmark result attached to a model version.
@@ -206,9 +210,9 @@ type LineageSpec struct {
 	// +optional
 	SourceType SourceType `json:"sourceType,omitempty"`
 
-	// TrainTaskRef links to the originating TrainPilot task.
+	// OriginRef links to the originating training job or workload.
 	// +optional
-	TrainTaskRef *TrainTaskReference `json:"trainTaskRef,omitempty"`
+	OriginRef *OriginReference `json:"originRef,omitempty"`
 
 	// ParentModelRef links to the model version this one was derived from.
 	// +optional

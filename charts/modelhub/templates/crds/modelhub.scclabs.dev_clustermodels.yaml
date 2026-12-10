@@ -257,6 +257,24 @@ spec:
                           description: ExternalRevision captures the resolved upstream
                             repository and commit, e.g. Qwen/Qwen3-32B@<sha>.
                           type: string
+                        originRef:
+                          description: OriginRef links to the originating training
+                            job or workload.
+                          properties:
+                            kind:
+                              type: string
+                            name:
+                              type: string
+                            namespace:
+                              type: string
+                            runID:
+                              type: string
+                            step:
+                              format: int64
+                              type: integer
+                            uid:
+                              type: string
+                          type: object
                         parentModelRef:
                           description: ParentModelRef links to the model version this
                             one was derived from.
@@ -289,29 +307,15 @@ spec:
                         sourceType:
                           description: SourceType identifies how this model was produced.
                           enum:
-                          - TrainTask
-                          - DevBox
+                          - Training
+                          - Interactive
                           - HuggingFace
                           - ModelScope
+                          - S3
+                          - OCI
                           - Quantization
                           - Manual
                           type: string
-                        trainTaskRef:
-                          description: TrainTaskRef links to the originating TrainPilot
-                            task.
-                          properties:
-                            globalStep:
-                              format: int64
-                              type: integer
-                            name:
-                              type: string
-                            namespace:
-                              type: string
-                            runID:
-                              type: string
-                            taskID:
-                              type: string
-                          type: object
                       type: object
                     loraSpec:
                       description: loraSpec is parsed from adapter_config.json for

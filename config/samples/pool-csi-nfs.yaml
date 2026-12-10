@@ -8,7 +8,7 @@ spec:
   capacity: 200Ti
   namespaceSelector:
     matchLabels:
-      workspace.scclabs.dev/enabled: "true"
+      modelhub.scclabs.dev/enabled: "true"
   mountOptions: [vers=3, nconnect=16]
   source:
     csi:

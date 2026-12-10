@@ -47,6 +47,9 @@ const (
 // FinalizerPoolProtection holds a pool until its shadow volumes are removed.
 const FinalizerPoolProtection = "modelhub.scclabs.dev/pool-protection"
 
+// FinalizerWarmupCleanup removes warmup node labels when a ModelWarmup is deleted.
+const FinalizerWarmupCleanup = "modelhub.scclabs.dev/warmup-cleanup"
+
 // MountKind selects what a MountRequest refers to.
 type MountKind string
 

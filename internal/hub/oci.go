@@ -36,6 +36,11 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+const (
+	// maxOCIExtractBytes bounds total decompressed bytes per tar layer to prevent gzip bombs.
+	maxOCIExtractBytes int64 = 2 << 40 // 2 TiB
+)
+
 type ociManifest struct {
 	SchemaVersion int        `json:"schemaVersion"`
 	MediaType     string     `json:"mediaType"`
@@ -173,7 +178,7 @@ func fetchOCIManifest(ctx context.Context, hc *http.Client, manifestURL string, 
 	if resp.StatusCode == http.StatusUnauthorized {
 		challenge := resp.Header.Get("Www-Authenticate")
 		_ = resp.Body.Close()
-		token, err := exchangeOCIBearerToken(ctx, hc, challenge, opts)
+		token, err := exchangeOCIBearerToken(ctx, hc, manifestURL, challenge, opts)
 		if err != nil {
 			return nil, "", "", fmt.Errorf("OCI auth failed: %w", err)
 		}
@@ -198,7 +203,7 @@ func fetchOCIManifest(ctx context.Context, hc *http.Client, manifestURL string, 
 	return &m, authHeader, resp.Header.Get("Docker-Content-Digest"), nil
 }
 
-func exchangeOCIBearerToken(ctx context.Context, hc *http.Client, challenge string, opts Options) (string, error) {
+func exchangeOCIBearerToken(ctx context.Context, hc *http.Client, origURL, challenge string, opts Options) (string, error) {
 	if !strings.HasPrefix(strings.ToLower(challenge), "bearer ") {
 		return "", fmt.Errorf("unsupported Www-Authenticate challenge %q", challenge)
 	}
@@ -208,8 +213,12 @@ func exchangeOCIBearerToken(ctx context.Context, hc *http.Client, challenge stri
 		return "", errors.New("missing realm in bearer challenge")
 	}
 	u, err := url.Parse(realm)
-	if err != nil {
-		return "", err
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != schemeHTTPS) {
+		return "", fmt.Errorf("invalid bearer realm %q", realm)
+	}
+	// S4: Prevent credential downgrade from HTTPS registry to HTTP token endpoint.
+	if orig, oerr := url.Parse(origURL); oerr == nil && orig.Scheme == schemeHTTPS && u.Scheme != schemeHTTPS {
+		return "", fmt.Errorf("refusing bearer token downgrade from https to %s", u.Scheme)
 	}
 	q := u.Query()
 	if s := params["service"]; s != "" {
@@ -293,6 +302,12 @@ func fetchOCILayer(ctx context.Context, hc *http.Client, blobURL, authHeader str
 
 	var totalBytes int64
 	var files int
+	var written []string
+	cleanupWritten := func() {
+		for _, p := range written {
+			_ = os.Remove(p)
+		}
+	}
 	title := layer.Annotations["org.opencontainers.image.title"]
 	isTar := strings.Contains(layer.MediaType, "tar")
 
@@ -305,12 +320,14 @@ func fetchOCILayer(ctx context.Context, hc *http.Client, blobURL, authHeader str
 				return 0, 0, fmt.Errorf("gzip reader: %w", err)
 			}
 			defer func() { _ = gz.Close() }()
-			tr = tar.NewReader(gz)
+			tr = tar.NewReader(io.LimitReader(gz, maxOCIExtractBytes))
 		} else {
-			tr = tar.NewReader(reader)
+			tr = tar.NewReader(io.LimitReader(reader, maxOCIExtractBytes))
 		}
-		n, c, err := extractTar(tr, realOut)
+		n, c, paths, err := extractTar(tr, realOut)
+		written = paths
 		if err != nil {
+			cleanupWritten()
 			return 0, 0, err
 		}
 		// Drain remaining padding bytes for accurate digest.
@@ -334,11 +351,13 @@ func fetchOCILayer(ctx context.Context, hc *http.Client, blobURL, authHeader str
 		if err != nil {
 			return 0, 0, err
 		}
+		written = append(written, dst)
 		n, cerr := io.Copy(f, reader)
 		if err := f.Close(); err != nil && cerr == nil {
 			cerr = err
 		}
 		if cerr != nil {
+			cleanupWritten()
 			return 0, 0, cerr
 		}
 		totalBytes, files = n, 1
@@ -347,22 +366,24 @@ func fetchOCILayer(ctx context.Context, hc *http.Client, blobURL, authHeader str
 	if strings.HasPrefix(layer.Digest, "sha256:") {
 		got := "sha256:" + hex.EncodeToString(h.Sum(nil))
 		if got != layer.Digest {
+			cleanupWritten()
 			return 0, 0, fmt.Errorf("layer digest mismatch: got %s, want %s", got, layer.Digest)
 		}
 	}
 	return totalBytes, files, nil
 }
 
-func extractTar(tr *tar.Reader, realOut string) (int64, int, error) {
+func extractTar(tr *tar.Reader, realOut string) (int64, int, []string, error) {
 	var totalBytes int64
 	var files int
+	var written []string
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, written, err
 		}
 		clean := strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
 		if clean == "" || clean == "." {
@@ -370,36 +391,42 @@ func extractTar(tr *tar.Reader, realOut string) (int64, int, error) {
 		}
 		dst, err := safeJoin(realOut, clean)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, written, err
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(dst, 0o755); err != nil {
-				return 0, 0, err
+				return 0, 0, written, err
 			}
 		case tar.TypeReg:
 			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-				return 0, 0, err
+				return 0, 0, written, err
 			}
 			if err := ensureNoSymlinks(realOut, dst); err != nil {
-				return 0, 0, err
+				return 0, 0, written, err
 			}
 			f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 			if err != nil {
-				return 0, 0, err
+				return 0, 0, written, err
 			}
-			n, cerr := io.Copy(f, tr)
+			written = append(written, dst)
+			remaining := maxOCIExtractBytes - totalBytes
+			if remaining <= 0 {
+				_ = f.Close()
+				return 0, 0, written, fmt.Errorf("OCI tar layer exceeds max extract size of %d bytes", maxOCIExtractBytes)
+			}
+			n, cerr := io.Copy(f, io.LimitReader(tr, remaining))
 			if err := f.Close(); err != nil && cerr == nil {
 				cerr = err
 			}
 			if cerr != nil {
-				return 0, 0, cerr
+				return 0, 0, written, cerr
 			}
 			totalBytes += n
 			files++
 		case tar.TypeSymlink, tar.TypeLink:
-			return 0, 0, fmt.Errorf("tar entry %q: symlinks and hardlinks are forbidden in OCI model layers", hdr.Name)
+			return 0, 0, written, fmt.Errorf("tar entry %q: symlinks and hardlinks are forbidden in OCI model layers", hdr.Name)
 		}
 	}
-	return totalBytes, files, nil
+	return totalBytes, files, written, nil
 }

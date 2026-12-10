@@ -162,36 +162,6 @@ func (t PoolTemplate) PersistentVolumeClaim(namespace string) *corev1.Persistent
 	}
 }
 
-// Projection is a backend path made visible in one namespace.
-type Projection struct {
-	PVName           string
-	ClaimName        string
-	Namespace        string
-	Capacity         resource.Quantity
-	StorageClassName string
-	MountOptions     []string
-	Source           corev1.PersistentVolumeSource
-	Labels           map[string]string
-	OwnerReferences  []metav1.OwnerReference
-}
-
-// ForPool renders the projection of a pool into namespace.
-func ForPool(pool *modelhubv1alpha1.ClusterModelPool, namespace string) Projection {
-	t := ForPoolTemplate(pool)
-	pv := t.PersistentVolume(namespace)
-	return Projection{
-		PVName:           pv.Name,
-		ClaimName:        t.ClaimName,
-		Namespace:        namespace,
-		Capacity:         t.Capacity,
-		StorageClassName: t.StorageClassName,
-		MountOptions:     pv.Spec.MountOptions,
-		Source:           pv.Spec.PersistentVolumeSource,
-		Labels:           pv.Labels,
-		OwnerReferences:  pv.OwnerReferences,
-	}
-}
-
 // MountOptions de-duplicates options, strips "rw" tokens, and appends "ro" when requested.
 func MountOptions(opts []string, readOnly bool) []string {
 	out := make([]string, 0, len(opts)+1)
@@ -208,53 +178,6 @@ func MountOptions(opts []string, readOnly bool) []string {
 		out = append(out, "ro")
 	}
 	return out
-}
-
-// PersistentVolume renders the shadow PV, pre-bound to the claim.
-func (p Projection) PersistentVolume() *corev1.PersistentVolume {
-	return &corev1.PersistentVolume{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            p.PVName,
-			Labels:          copyMap(p.Labels),
-			OwnerReferences: slices.Clone(p.OwnerReferences),
-		},
-		Spec: corev1.PersistentVolumeSpec{
-			Capacity:                      corev1.ResourceList{corev1.ResourceStorage: p.Capacity},
-			AccessModes:                   []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany},
-			PersistentVolumeReclaimPolicy: corev1.PersistentVolumeReclaimRetain,
-			StorageClassName:              p.StorageClassName,
-			MountOptions:                  slices.Clone(p.MountOptions),
-			VolumeMode:                    new(corev1.PersistentVolumeFilesystem),
-			ClaimRef: &corev1.ObjectReference{
-				APIVersion: "v1",
-				Kind:       "PersistentVolumeClaim",
-				Namespace:  p.Namespace,
-				Name:       p.ClaimName,
-			},
-			PersistentVolumeSource: *p.Source.DeepCopy(),
-		},
-	}
-}
-
-// PersistentVolumeClaim renders the shadow PVC bound to the PV by name.
-func (p Projection) PersistentVolumeClaim() *corev1.PersistentVolumeClaim {
-	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            p.ClaimName,
-			Namespace:       p.Namespace,
-			Labels:          copyMap(p.Labels),
-			OwnerReferences: slices.Clone(p.OwnerReferences),
-		},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany},
-			StorageClassName: new(p.StorageClassName),
-			VolumeName:       p.PVName,
-			VolumeMode:       new(corev1.PersistentVolumeFilesystem),
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: p.Capacity},
-			},
-		},
-	}
 }
 
 func copyMap(in map[string]string) map[string]string {

@@ -74,6 +74,8 @@ type options struct {
 	poolConcurrency                  int
 	modelConcurrency                 int
 	publishImage                     string
+	syncNamespace                    string
+	maxConcurrentSyncsPerPool        int
 }
 
 func main() {
@@ -103,6 +105,10 @@ func main() {
 	flag.IntVar(&o.modelConcurrency, "model-concurrency", 4, "Max concurrent reconciles for ClusterModel and Model.")
 	flag.StringVar(&o.publishImage, "publish-image", os.Getenv("MODELHUB_PUBLISH_IMAGE"),
 		"Default container image for ModelSyncJob and ModelWarmup Jobs.")
+	flag.StringVar(&o.syncNamespace, "sync-namespace", os.Getenv("POD_NAMESPACE"),
+		"Namespace allowed to run ModelSyncJobs (empty allows all namespaces).")
+	flag.IntVar(&o.maxConcurrentSyncsPerPool, "max-concurrent-syncs-per-pool", 2,
+		"Maximum concurrent running ModelSyncJobs per ClusterModelPool.")
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -164,9 +170,16 @@ func run(o options) error {
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup clustermodelpool controller: %w", err)
 	}
+	usageTracker := controller.NewUsageTracker()
+	warmupIndex := controller.NewWarmupIndex()
+	if err := warmupIndex.Attach(ctx, mgr.GetCache()); err != nil {
+		return fmt.Errorf("attach warmup index: %w", err)
+	}
+
 	if err := (&controller.ClusterModelReconciler{
 		Client:                  mgr.GetClient(),
 		Scheme:                  mgr.GetScheme(),
+		Usage:                   usageTracker,
 		MaxConcurrentReconciles: o.modelConcurrency,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup clustermodel controller: %w", err)
@@ -174,14 +187,17 @@ func run(o options) error {
 	if err := (&controller.ModelReconciler{
 		Client:                  mgr.GetClient(),
 		Scheme:                  mgr.GetScheme(),
+		Usage:                   usageTracker,
 		MaxConcurrentReconciles: o.modelConcurrency,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup model controller: %w", err)
 	}
 	if err := (&controller.ModelSyncJobReconciler{
-		Client:       mgr.GetClient(),
-		Scheme:       mgr.GetScheme(),
-		DefaultImage: o.publishImage,
+		Client:               mgr.GetClient(),
+		Scheme:               mgr.GetScheme(),
+		DefaultImage:         o.publishImage,
+		SyncNamespace:        o.syncNamespace,
+		MaxConcurrentPerPool: o.maxConcurrentSyncsPerPool,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup modelsyncjob controller: %w", err)
 	}
@@ -189,6 +205,7 @@ func run(o options) error {
 		Client:       mgr.GetClient(),
 		Scheme:       mgr.GetScheme(),
 		DefaultImage: o.publishImage,
+		WarmupIndex:  warmupIndex,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup modelwarmup controller: %w", err)
 	}
@@ -225,7 +242,7 @@ func run(o options) error {
 		// registered (which starts the server) only once certificates exist.
 		go func() {
 			<-certsReady
-			if err := setupWebhooks(mgr, excluded); err != nil {
+			if err := setupWebhooks(mgr, excluded, o.syncNamespace, warmupIndex.Lookup); err != nil {
 				setupLog.Error(err, "Failed to set up webhooks")
 				os.Exit(1)
 			}
@@ -267,20 +284,28 @@ func run(o options) error {
 	return mgr.Start(ctx)
 }
 
-func setupWebhooks(mgr ctrl.Manager, excluded selection.Excluded) error {
+func setupWebhooks(
+	mgr ctrl.Manager,
+	excluded selection.Excluded,
+	syncNamespace string,
+	warmupLookup func(model, version string) (string, bool),
+) error {
 	if err := webhookv1alpha1.SetupClusterModelPoolWebhookWithManager(mgr); err != nil {
 		return fmt.Errorf("setup pool webhook: %w", err)
 	}
 	if err := webhookv1alpha1.SetupClusterModelWebhookWithManager(mgr); err != nil {
 		return fmt.Errorf("setup clustermodel webhook: %w", err)
 	}
-	if err := webhookv1alpha1.SetupModelWebhookWithManager(mgr); err != nil {
+	if err := webhookv1alpha1.SetupModelWebhookWithManager(mgr, excluded); err != nil {
 		return fmt.Errorf("setup model webhook: %w", err)
 	}
-	if err := webhookv1alpha1.SetupModelSyncJobWebhookWithManager(mgr); err != nil {
+	if err := webhookv1alpha1.SetupModelSyncJobWebhookWithManager(mgr, syncNamespace); err != nil {
 		return fmt.Errorf("setup modelsyncjob webhook: %w", err)
 	}
-	if err := webhookv1.SetupPodWebhookWithManager(mgr, excluded); err != nil {
+	if err := webhookv1alpha1.SetupModelWarmupWebhookWithManager(mgr, excluded); err != nil {
+		return fmt.Errorf("setup modelwarmup webhook: %w", err)
+	}
+	if err := webhookv1.SetupPodWebhookWithManager(mgr, excluded, warmupLookup); err != nil {
 		return fmt.Errorf("setup pod webhook: %w", err)
 	}
 	return nil

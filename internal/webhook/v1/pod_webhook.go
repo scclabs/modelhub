@@ -56,11 +56,12 @@ const kindPoolRoot = "PoolRoot"
 var podlog = logf.Log.WithName("pod-mutator")
 
 // SetupPodWebhookWithManager registers the pod mutator.
-func SetupPodWebhookWithManager(mgr ctrl.Manager, excluded selection.Excluded) error {
+func SetupPodWebhookWithManager(mgr ctrl.Manager, excluded selection.Excluded, warmupLookup func(model, version string) (string, bool)) error {
 	mgr.GetWebhookServer().Register(PodMutatorPath, &webhook.Admission{Handler: &PodMutator{
-		Client:   mgr.GetClient(),
-		Decoder:  admission.NewDecoder(mgr.GetScheme()),
-		Excluded: excluded,
+		Client:       mgr.GetClient(),
+		Decoder:      admission.NewDecoder(mgr.GetScheme()),
+		Excluded:     excluded,
+		WarmupLookup: warmupLookup,
 	}})
 	return nil
 }
@@ -71,9 +72,10 @@ func SetupPodWebhookWithManager(mgr ctrl.Manager, excluded selection.Excluded) e
 // It never creates objects: a pod whose shadow claim is not there yet stays
 // Pending until the controller projects the pool.
 type PodMutator struct {
-	Client   client.Reader
-	Decoder  admission.Decoder
-	Excluded selection.Excluded
+	Client       client.Reader
+	Decoder      admission.Decoder
+	Excluded     selection.Excluded
+	WarmupLookup func(model, version string) (string, bool)
 }
 
 // entry is one resolved volumeMount.
@@ -452,9 +454,19 @@ func (m *PodMutator) attachWarmupHints(ctx context.Context, entries []entry) {
 	if !hasClusterModel {
 		return
 	}
+	// Fast path: O(1) lock-free WarmupIndex lookup (zero List, zero allocs).
+	if m.WarmupLookup != nil {
+		for i := range entries {
+			if entries[i].modelKind == modelhubv1alpha1.MountKindClusterModel {
+				if key, ok := m.WarmupLookup(entries[i].model, entries[i].resolved.Version); ok {
+					entries[i].warmupLabelKey = key
+				}
+			}
+		}
+		return
+	}
 	warmups := &modelhubv1alpha1.ModelWarmupList{}
 	if err := m.Client.List(ctx, warmups); err != nil {
-		// Best-effort soft affinity: never fail pod admission if warmup listing errors.
 		return
 	}
 	warmed := map[string]string{}
@@ -535,16 +547,21 @@ func (m *PodMutator) usablePool(ctx context.Context, ns *corev1.Namespace, name 
 
 // checkConflicts rejects duplicate models, env names and overlapping paths.
 func checkConflicts(entries []entry) error {
-	models := make(map[string]struct{}, len(entries))
+	type modelKey struct {
+		kind modelhubv1alpha1.MountKind
+		name string
+	}
+	models := make(map[modelKey]struct{}, len(entries))
 	envs := make(map[string]struct{}, len(entries))
 	mountPaths := make([]string, 0, len(entries))
 	for i := range entries {
 		e := &entries[i]
 		if e.model != "" {
-			if _, dup := models[e.model]; dup {
-				return deny("ClusterModel %q is requested more than once", e.model)
+			mk := modelKey{kind: e.modelKind, name: e.model}
+			if _, dup := models[mk]; dup {
+				return deny("%s %q is requested more than once", e.modelKind, e.model)
 			}
-			models[e.model] = struct{}{}
+			models[mk] = struct{}{}
 		}
 		if _, dup := envs[e.env]; dup {
 			return deny("mounts produce the environment variable %s more than once", e.env)
