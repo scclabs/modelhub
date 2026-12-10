@@ -24,10 +24,14 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/internal/metrics"
 	"github.com/scclabs/modelhub/internal/mounts"
 	"github.com/scclabs/modelhub/internal/naming"
 	"github.com/scclabs/modelhub/internal/selection"
@@ -73,25 +78,36 @@ type PodMutator struct {
 
 // entry is one resolved volumeMount.
 type entry struct {
-	resolved   modelhubv1alpha1.ResolvedMount
-	env        string
-	model      string
-	baseRef    *modelhubv1alpha1.ModelReference
-	containers []string
+	resolved       modelhubv1alpha1.ResolvedMount
+	env            string
+	extraEnv       []corev1.EnvVar
+	model          string
+	modelKind      modelhubv1alpha1.MountKind
+	baseRef        *modelhubv1alpha1.ModelReference
+	containers     []string
+	warmupLabelKey string
 }
 
 // Handle implements admission.Handler.
 func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admission.Response {
+	start := time.Now()
+	defer func() {
+		metrics.WebhookDurationSeconds.WithLabelValues("pod-mutator").Observe(time.Since(start).Seconds())
+	}()
+
 	pod := &corev1.Pod{}
 	if err := m.Decoder.Decode(req, pod); err != nil {
+		metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "errored", "decode").Inc()
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 	// Never trust pre-populated output annotations on Pod creation; doing so
 	// would let a tenant bypass mount validation and read-only enforcement.
 	if _, forged := pod.Annotations[modelhubv1alpha1.AnnotationInjected]; forged {
+		metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "denied", "forged_annotation").Inc()
 		return admission.Denied(fmt.Sprintf("annotation %s is reserved and cannot be set on pod creation", modelhubv1alpha1.AnnotationInjected))
 	}
 	if _, forged := pod.Annotations[modelhubv1alpha1.AnnotationResolved]; forged {
+		metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "denied", "forged_annotation").Inc()
 		return admission.Denied(fmt.Sprintf("annotation %s is reserved and cannot be set on pod creation", modelhubv1alpha1.AnnotationResolved))
 	}
 	raw, ok := pod.Annotations[modelhubv1alpha1.AnnotationMounts]
@@ -99,21 +115,36 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		return admission.Allowed("")
 	}
 
-	entries, warnings, err := m.resolve(ctx, req.Namespace, raw)
+	entries, warnings, err := m.resolve(ctx, req.Namespace, raw, pod.Annotations)
 	if err != nil {
 		if apierrors.IsNotFound(err) || isDenial(err) {
+			metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "denied", "validation").Inc()
 			return admission.Denied(err.Error())
 		}
+		metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "errored", "internal").Inc()
 		podlog.Error(err, "Failed to resolve model mounts", "namespace", req.Namespace)
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	if err := inject(pod, entries); err != nil {
+		metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "denied", "inject").Inc()
 		return admission.Denied(err.Error())
 	}
 
 	out, err := json.Marshal(pod)
 	if err != nil {
+		metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "errored", "marshal").Inc()
 		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	for i := range entries {
+		e := &entries[i]
+		if e.resolved.Kind != kindPoolRoot && e.model != "" {
+			metrics.ModelMountInjectionsTotal.WithLabelValues(e.resolved.Pool, e.resolved.Kind, e.model, e.resolved.Version).Inc()
+		}
+	}
+	if len(warnings) > 0 {
+		metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "warned", "ok").Inc()
+	} else {
+		metrics.WebhookRequestsTotal.WithLabelValues("pod-mutator", "allowed", "ok").Inc()
 	}
 	resp := admission.PatchResponseFromRaw(req.Object.Raw, out)
 	resp.Warnings = warnings
@@ -132,7 +163,7 @@ func isDenial(err error) bool {
 }
 
 // resolve turns the annotation into concrete mounts.
-func (m *PodMutator) resolve(ctx context.Context, namespace, raw string) ([]entry, []string, error) {
+func (m *PodMutator) resolve(ctx context.Context, namespace, raw string, podAnnotations map[string]string) ([]entry, []string, error) {
 	reqs, err := mounts.Parse(raw)
 	if err != nil {
 		return nil, nil, deny("%v", err)
@@ -151,8 +182,15 @@ func (m *PodMutator) resolve(ctx context.Context, namespace, raw string) ([]entr
 	)
 	for _, r := range reqs {
 		switch {
+		case r.Name != "" && r.Kind == modelhubv1alpha1.MountKindModel:
+			e, warns, err := m.resolveNamespacedModel(ctx, ns, r)
+			if err != nil {
+				return nil, nil, err
+			}
+			warnings = append(warnings, warns...)
+			entries = append(entries, e)
 		case r.Name != "":
-			e, warns, err := m.resolveModel(ctx, ns, r)
+			e, warns, err := m.resolveModel(ctx, ns, r, podAnnotations)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -165,7 +203,7 @@ func (m *PodMutator) resolve(ctx context.Context, namespace, raw string) ([]entr
 			}
 			entries = append(entries, es...)
 		default:
-			pool, err := m.usablePool(ctx, ns, r.Pool)
+			pool, err := m.usablePool(ctx, ns, r.Pool, modelhubv1alpha1.PoolPurposePublic)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -183,6 +221,7 @@ func (m *PodMutator) resolve(ctx context.Context, namespace, raw string) ([]entr
 	if err != nil {
 		return nil, nil, err
 	}
+	m.attachWarmupHints(ctx, entries)
 	return entries, append(warnings, baseWarnings...), nil
 }
 
@@ -200,10 +239,14 @@ func checkBaseModels(entries []entry) ([]string, error) {
 	if !hasBaseRef {
 		return nil, nil
 	}
-	mounted := make(map[string]string, len(entries))
+	type modelKey struct {
+		kind modelhubv1alpha1.MountKind
+		name string
+	}
+	mounted := make(map[modelKey]string, len(entries))
 	for i := range entries {
 		if entries[i].model != "" {
-			mounted[entries[i].model] = entries[i].resolved.Version
+			mounted[modelKey{kind: entries[i].modelKind, name: entries[i].model}] = entries[i].resolved.Version
 		}
 	}
 	var warnings []string
@@ -212,26 +255,29 @@ func checkBaseModels(entries []entry) ([]string, error) {
 		if e.baseRef == nil {
 			continue
 		}
-		got, ok := mounted[e.baseRef.Name]
+		got, ok := mounted[modelKey{kind: e.baseRef.EffectiveKind(), name: e.baseRef.Name}]
 		switch {
 		case !ok:
 			warnings = append(warnings, fmt.Sprintf(
-				"ClusterModel %q is a %s for %s/%s, which is not mounted by this pod",
-				e.model, e.resolved.ArtifactType, e.baseRef.Name, e.baseRef.Version))
+				"%s %q is a %s for %s/%s, which is not mounted by this pod",
+				e.modelKind, e.model, e.resolved.ArtifactType, e.baseRef.Name, e.baseRef.Version))
 		case got != e.baseRef.Version:
-			return nil, deny("ClusterModel %q requires base model %s version %q, but version %q is mounted",
-				e.model, e.baseRef.Name, e.baseRef.Version, got)
+			return nil, deny("%s %q requires base model %s version %q, but version %q is mounted",
+				e.modelKind, e.model, e.baseRef.Name, e.baseRef.Version, got)
 		}
 	}
 	return warnings, nil
 }
 
-func (m *PodMutator) resolveModel(ctx context.Context, ns *corev1.Namespace, r modelhubv1alpha1.MountRequest) (entry, []string, error) {
+func (m *PodMutator) resolveModel(ctx context.Context, ns *corev1.Namespace, r modelhubv1alpha1.MountRequest, podAnnotations map[string]string) (entry, []string, error) {
 	cm := &modelhubv1alpha1.ClusterModel{}
 	if err := m.Client.Get(ctx, types.NamespacedName{Name: r.Name}, cm); err != nil {
 		if apierrors.IsNotFound(err) {
 			return entry{}, nil, deny("ClusterModel %q not found", r.Name)
 		}
+		return entry{}, nil, err
+	}
+	if err := checkAccessPolicy(cm, ns, podAnnotations); err != nil {
 		return entry{}, nil, err
 	}
 	version := r.Version
@@ -248,7 +294,7 @@ func (m *PodMutator) resolveModel(ctx context.Context, ns *corev1.Namespace, r m
 	if !v.Mountable() {
 		return entry{}, nil, deny("ClusterModel %q version %q is %s and cannot be mounted yet", r.Name, version, v.State)
 	}
-	pool, err := m.usablePool(ctx, ns, cm.Spec.PoolRef)
+	pool, err := m.usablePool(ctx, ns, cm.Spec.PoolRef, modelhubv1alpha1.PoolPurposePublic)
 	if err != nil {
 		return entry{}, nil, err
 	}
@@ -271,12 +317,160 @@ func (m *PodMutator) resolveModel(ctx context.Context, ns *corev1.Namespace, r m
 		},
 		env:        naming.ModelEnv(cm.Name),
 		model:      cm.Name,
+		modelKind:  modelhubv1alpha1.MountKindClusterModel,
 		containers: r.ContainerNames,
+	}
+	if r.InjectServingEnv {
+		e.extraEnv = buildServingEnv(cm.Name, v)
 	}
 	if cm.EffectiveArtifactType() != modelhubv1alpha1.ArtifactTypeFullWeight {
 		e.baseRef = cm.Spec.BaseModelRef
 	}
 	return e, warns, nil
+}
+
+func (m *PodMutator) resolveNamespacedModel(ctx context.Context, ns *corev1.Namespace, r modelhubv1alpha1.MountRequest) (entry, []string, error) {
+	nm := &modelhubv1alpha1.Model{}
+	if err := m.Client.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: r.Name}, nm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return entry{}, nil, deny("Model %q not found in namespace %q", r.Name, ns.Name)
+		}
+		return entry{}, nil, err
+	}
+	version := r.Version
+	if version == "" {
+		version = nm.Spec.DefaultVersion
+	}
+	if version == "" {
+		return entry{}, nil, deny("Model %q has no defaultVersion; set version explicitly", r.Name)
+	}
+	v, ok := nm.FindVersion(version)
+	if !ok {
+		return entry{}, nil, deny("Model %q has no version %q", r.Name, version)
+	}
+	if !v.Mountable() {
+		return entry{}, nil, deny("Model %q version %q is %s and cannot be mounted yet", r.Name, version, v.State)
+	}
+	pool, err := m.usablePool(ctx, ns, nm.Spec.PoolRef, modelhubv1alpha1.PoolPurposeTenantManaged)
+	if err != nil {
+		return entry{}, nil, err
+	}
+	var warns []string
+	if v.State == modelhubv1alpha1.VersionStateDeprecated {
+		warns = append(warns, fmt.Sprintf("Model %q version %q is deprecated", r.Name, version))
+	}
+	if v.UnsafeSerialization {
+		warns = append(warns, fmt.Sprintf("Model %q version %q contains pickle weights that can execute code when loaded", r.Name, version))
+	}
+	subPath := nm.SubPath(version)
+	if err := mounts.ValidateSubPath(subPath); err != nil {
+		return entry{}, nil, deny("Model %q invalid subPath: %v", nm.Name, err)
+	}
+	e := entry{
+		resolved: modelhubv1alpha1.ResolvedMount{
+			Kind: string(modelhubv1alpha1.MountKindModel), Name: nm.Name, Version: version,
+			ArtifactType: string(nm.EffectiveArtifactType()), Digest: v.Digest,
+			Pool: pool.Name, SubPath: subPath, MountPath: r.MountPath,
+		},
+		env:        naming.ModelEnv(nm.Name),
+		model:      nm.Name,
+		modelKind:  modelhubv1alpha1.MountKindModel,
+		containers: r.ContainerNames,
+	}
+	if r.InjectServingEnv {
+		e.extraEnv = buildServingEnv(nm.Name, v)
+	}
+	if nm.EffectiveArtifactType() != modelhubv1alpha1.ArtifactTypeFullWeight {
+		e.baseRef = nm.Spec.BaseModelRef
+	}
+	return e, warns, nil
+}
+
+func checkAccessPolicy(cm *modelhubv1alpha1.ClusterModel, ns *corev1.Namespace, podAnnotations map[string]string) error {
+	ap := cm.Spec.AccessPolicy
+	if ap == nil {
+		return nil
+	}
+	if ap.NamespaceSelector != nil {
+		sel, err := metav1.LabelSelectorAsSelector(ap.NamespaceSelector)
+		if err != nil {
+			return deny("ClusterModel %q has invalid accessPolicy.namespaceSelector: %v", cm.Name, err)
+		}
+		if !sel.Matches(labels.Set(ns.Labels)) {
+			return deny("ClusterModel %q accessPolicy forbids mounting in namespace %q", cm.Name, ns.Name)
+		}
+	}
+	if ap.RequireLicenseAcceptance {
+		val := strings.TrimSpace(podAnnotations[modelhubv1alpha1.AnnotationAcceptLicense])
+		accepted := val == modelhubv1alpha1.LabelManagedValue
+		if !accepted && val != "" {
+			for item := range strings.SplitSeq(val, ",") {
+				if strings.TrimSpace(item) == cm.Name {
+					accepted = true
+					break
+				}
+			}
+		}
+		if !accepted {
+			return deny("ClusterModel %q requires license acceptance via annotation %s", cm.Name, modelhubv1alpha1.AnnotationAcceptLicense)
+		}
+	}
+	return nil
+}
+
+func buildServingEnv(modelName string, v modelhubv1alpha1.ModelVersion) []corev1.EnvVar {
+	prefix := naming.ModelEnvPrefix(modelName)
+	envs := []corev1.EnvVar{
+		{Name: prefix + "VERSION", Value: v.Version},
+	}
+	if v.Digest != "" {
+		envs = append(envs, corev1.EnvVar{Name: prefix + "DIGEST", Value: v.Digest})
+	}
+	if sp := v.ServingProfile; sp != nil {
+		if sp.RecommendedEngine != "" {
+			envs = append(envs, corev1.EnvVar{Name: prefix + "RECOMMENDED_ENGINE", Value: sp.RecommendedEngine})
+		}
+		if sp.RecommendedTensorParallel > 0 {
+			envs = append(envs, corev1.EnvVar{Name: prefix + "RECOMMENDED_TP", Value: strconv.Itoa(int(sp.RecommendedTensorParallel))})
+		}
+		if sp.MaxPositionEmbeddings > 0 {
+			envs = append(envs, corev1.EnvVar{Name: prefix + "MAX_MODEL_LEN", Value: strconv.Itoa(int(sp.MaxPositionEmbeddings))})
+		}
+		envs = append(envs, corev1.EnvVar{Name: prefix + "TRUST_REMOTE_CODE", Value: strconv.FormatBool(sp.RequiresTrustRemoteCode)})
+	}
+	return envs
+}
+
+func (m *PodMutator) attachWarmupHints(ctx context.Context, entries []entry) {
+	hasClusterModel := false
+	for i := range entries {
+		if entries[i].modelKind == modelhubv1alpha1.MountKindClusterModel {
+			hasClusterModel = true
+			break
+		}
+	}
+	if !hasClusterModel {
+		return
+	}
+	warmups := &modelhubv1alpha1.ModelWarmupList{}
+	if err := m.Client.List(ctx, warmups); err != nil {
+		// Best-effort soft affinity: never fail pod admission if warmup listing errors.
+		return
+	}
+	warmed := map[string]string{}
+	for i := range warmups.Items {
+		w := &warmups.Items[i]
+		if w.Status.WarmedNodes > 0 && w.Status.NodeLabelKey != "" {
+			warmed[w.Spec.ModelRef.Name+"/"+w.Spec.ModelRef.Version] = w.Status.NodeLabelKey
+		}
+	}
+	for i := range entries {
+		if entries[i].modelKind == modelhubv1alpha1.MountKindClusterModel {
+			if key, ok := warmed[entries[i].model+"/"+entries[i].resolved.Version]; ok {
+				entries[i].warmupLabelKey = key
+			}
+		}
+	}
 }
 
 func (m *PodMutator) resolveAllPools(ctx context.Context, ns *corev1.Namespace, r modelhubv1alpha1.MountRequest) ([]entry, error) {
@@ -287,7 +481,7 @@ func (m *PodMutator) resolveAllPools(ctx context.Context, ns *corev1.Namespace, 
 	var out []entry
 	for i := range pools.Items {
 		p := &pools.Items[i]
-		if !p.DeletionTimestamp.IsZero() {
+		if !p.DeletionTimestamp.IsZero() || p.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic {
 			continue
 		}
 		ok, err := selection.Selects(p, ns, m.Excluded)
@@ -314,8 +508,8 @@ func (m *PodMutator) resolveAllPools(ctx context.Context, ns *corev1.Namespace, 
 	return out, nil
 }
 
-// usablePool returns the pool if pods in ns may mount it.
-func (m *PodMutator) usablePool(ctx context.Context, ns *corev1.Namespace, name string) (*modelhubv1alpha1.ClusterModelPool, error) {
+// usablePool returns the pool if pods in ns may mount it for the expected purpose.
+func (m *PodMutator) usablePool(ctx context.Context, ns *corev1.Namespace, name string, expectedPurpose modelhubv1alpha1.PoolPurpose) (*modelhubv1alpha1.ClusterModelPool, error) {
 	pool := &modelhubv1alpha1.ClusterModelPool{}
 	if err := m.Client.Get(ctx, types.NamespacedName{Name: name}, pool); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -323,8 +517,8 @@ func (m *PodMutator) usablePool(ctx context.Context, ns *corev1.Namespace, name 
 		}
 		return nil, err
 	}
-	if pool.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic {
-		return nil, deny("ClusterModelPool %q is not a public pool", name)
+	if pool.EffectivePurpose() != expectedPurpose {
+		return nil, deny("ClusterModelPool %q has purpose %s, expected %s", name, pool.EffectivePurpose(), expectedPurpose)
 	}
 	if !pool.DeletionTimestamp.IsZero() {
 		return nil, deny("ClusterModelPool %q is being deleted", name)
@@ -511,9 +705,56 @@ func inject(pod *corev1.Pod, entries []entry) error {
 	if pod.Annotations == nil {
 		pod.Annotations = map[string]string{}
 	}
-	pod.Annotations[modelhubv1alpha1.AnnotationInjected] = "true"
+	pod.Annotations[modelhubv1alpha1.AnnotationInjected] = modelhubv1alpha1.LabelManagedValue
 	pod.Annotations[modelhubv1alpha1.AnnotationResolved] = string(data)
+	if pod.Labels == nil {
+		pod.Labels = map[string]string{}
+	}
+	pod.Labels[modelhubv1alpha1.LabelHasMounts] = modelhubv1alpha1.LabelManagedValue
+
+	// Inject soft node affinity for warmed model versions (never blocks scheduling).
+	injectWarmupAffinity(pod, entries)
 	return nil
+}
+
+func injectWarmupAffinity(pod *corev1.Pod, entries []entry) {
+	var keys []string
+	seen := map[string]struct{}{}
+	for i := range entries {
+		k := entries[i].warmupLabelKey
+		if k == "" {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return
+	}
+	if pod.Spec.Affinity == nil {
+		pod.Spec.Affinity = &corev1.Affinity{}
+	}
+	if pod.Spec.Affinity.NodeAffinity == nil {
+		pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{}
+	}
+	for _, k := range keys {
+		pod.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution = append(
+			pod.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution,
+			corev1.PreferredSchedulingTerm{
+				Weight: 50,
+				Preference: corev1.NodeSelectorTerm{
+					MatchExpressions: []corev1.NodeSelectorRequirement{{
+						Key:      k,
+						Operator: corev1.NodeSelectorOpIn,
+						Values:   []string{modelhubv1alpha1.LabelManagedValue},
+					}},
+				},
+			},
+		)
+	}
 }
 
 func resolveTargets(
@@ -562,6 +803,12 @@ func injectContainerEntry(c *corev1.Container, st *containerState, e *entry, vol
 	if _, exists := st.envNames[e.env]; !exists {
 		c.Env = append(c.Env, corev1.EnvVar{Name: e.env, Value: e.resolved.MountPath})
 		st.envNames[e.env] = struct{}{}
+	}
+	for _, ev := range e.extraEnv {
+		if _, exists := st.envNames[ev.Name]; !exists {
+			c.Env = append(c.Env, ev)
+			st.envNames[ev.Name] = struct{}{}
+		}
 	}
 	return nil
 }

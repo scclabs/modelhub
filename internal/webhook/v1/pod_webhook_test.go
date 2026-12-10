@@ -300,12 +300,124 @@ var _ = Describe("Pod mutator", Ordered, func() {
 })
 
 var _ = Describe("CRD validating webhooks", func() {
-	It("rejects tenant-managed pools for now", func() {
-		p := pool("tenant-pool")
+	It("requires tenant-managed pools to isolate storage roots by {namespace}", func() {
+		p := pool("tenant-pool-bad")
 		p.Spec.Purpose = modelhubv1alpha1.PoolPurposeTenantManaged
 		err := k8sClient.Create(ctx, p)
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("not supported yet"))
+		Expect(err.Error()).To(ContainSubstring("must contain {namespace}"))
+
+		pGood := pool("tenant-pool-ok")
+		pGood.Spec.Purpose = modelhubv1alpha1.PoolPurposeTenantManaged
+		pGood.Spec.Source.NFS.Path = "/tenants/{namespace}/published"
+		Expect(k8sClient.Create(ctx, pGood)).To(Succeed())
+	})
+
+	It("enforces accessPolicy, injectServingEnv, namespaced Model, and warmup soft affinity", func() {
+		// Create a namespace with compliance label and a second without it.
+		nsApproved := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: "ws-approved", Labels: map[string]string{"ws": "on", "compliance": "llama"},
+		}}
+		Expect(k8sClient.Create(ctx, nsApproved)).To(Succeed())
+
+		apPool := pool("ap-pool")
+		apPool.Spec.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"ws": "on"}}
+		Expect(k8sClient.Create(ctx, apPool)).To(Succeed())
+
+		v1 := ver("v1", modelhubv1alpha1.VersionStateReady)
+		v1.Digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		v1.ServingProfile = &modelhubv1alpha1.ServingProfile{
+			RecommendedEngine:         "vllm",
+			RecommendedTensorParallel: 4,
+			MaxPositionEmbeddings:     32768,
+			RequiresTrustRemoteCode:   true,
+		}
+		cm := model("llama-gated", "ap-pool", v1)
+		cm.Spec.DefaultVersion = "v1"
+		cm.Spec.AccessPolicy = &modelhubv1alpha1.ModelAccessPolicy{
+			NamespaceSelector:        &metav1.LabelSelector{MatchLabels: map[string]string{"compliance": "llama"}},
+			RequireLicenseAcceptance: true,
+		}
+		Expect(k8sClient.Create(ctx, cm)).To(Succeed())
+
+		// Create a completed ModelWarmup to test soft affinity injection.
+		wu := &modelhubv1alpha1.ModelWarmup{
+			ObjectMeta: metav1.ObjectMeta{Name: "wu-llama"},
+			Spec: modelhubv1alpha1.ModelWarmupSpec{
+				ModelRef:  modelhubv1alpha1.ModelReference{Name: "llama-gated", Version: "v1"},
+				Namespace: "ws-approved",
+			},
+		}
+		Expect(k8sClient.Create(ctx, wu)).To(Succeed())
+		wu.Status.WarmedNodes = 1
+		wu.Status.NodeLabelKey = "modelhub.scclabs.dev/warmed-abcdef123456"
+		Expect(k8sClient.Status().Update(ctx, wu)).To(Succeed())
+
+		// Denied without license acceptance.
+		pDenied := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "p-no-lic", Namespace: "ws-approved",
+				Annotations: map[string]string{
+					modelhubv1alpha1.AnnotationMounts: `[{"name":"llama-gated","mountPath":"/models/llama","injectServingEnv":true}]`,
+				},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "busybox"}}},
+		}
+		err := k8sClient.Create(ctx, pDenied)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("requires license acceptance"))
+
+		// Allowed with license acceptance; verify serving env, has-mounts label, and soft warmup affinity.
+		pAllowed := pDenied.DeepCopy()
+		pAllowed.Name = "p-ok-lic"
+		pAllowed.Annotations[modelhubv1alpha1.AnnotationAcceptLicense] = "llama-gated"
+		Expect(k8sClient.Create(ctx, pAllowed)).To(Succeed())
+		Expect(pAllowed.Labels[modelhubv1alpha1.LabelHasMounts]).To(Equal("true"))
+		envMap := map[string]string{}
+		for _, e := range pAllowed.Spec.Containers[0].Env {
+			envMap[e.Name] = e.Value
+		}
+		Expect(envMap["MODEL_LLAMA_GATED_DIR"]).To(Equal("/models/llama"))
+		Expect(envMap["MODEL_LLAMA_GATED_VERSION"]).To(Equal("v1"))
+		Expect(envMap["MODEL_LLAMA_GATED_RECOMMENDED_ENGINE"]).To(Equal("vllm"))
+		Expect(envMap["MODEL_LLAMA_GATED_RECOMMENDED_TP"]).To(Equal("4"))
+		Expect(envMap["MODEL_LLAMA_GATED_MAX_MODEL_LEN"]).To(Equal("32768"))
+		Expect(envMap["MODEL_LLAMA_GATED_TRUST_REMOTE_CODE"]).To(Equal("true"))
+		Expect(pAllowed.Spec.Affinity).NotTo(BeNil())
+		Expect(pAllowed.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution).To(HaveLen(1))
+
+		// Namespaced Model on TenantManaged pool.
+		tPool := pool("tm-pool")
+		tPool.Spec.Purpose = modelhubv1alpha1.PoolPurposeTenantManaged
+		tPool.Spec.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"ws": "on"}}
+		tPool.Spec.Source.NFS.Path = "/tenants/{namespace}/published"
+		Expect(k8sClient.Create(ctx, tPool)).To(Succeed())
+
+		nm := &modelhubv1alpha1.Model{
+			ObjectMeta: metav1.ObjectMeta{Name: "priv-adapter", Namespace: "ws-approved"},
+			Spec: modelhubv1alpha1.ModelSpec{
+				DisplayName:    "Private LoRA",
+				PoolRef:        "tm-pool",
+				ArtifactType:   modelhubv1alpha1.ArtifactTypeLoRAAdapter,
+				BaseModelRef:   &modelhubv1alpha1.ModelReference{Name: "llama-gated", Version: "v1"},
+				DefaultVersion: "v1",
+				Versions:       []modelhubv1alpha1.ModelVersion{ver("v1", modelhubv1alpha1.VersionStateReady)},
+			},
+		}
+		Expect(k8sClient.Create(ctx, nm)).To(Succeed())
+
+		pTenant := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "p-tenant-model", Namespace: "ws-approved",
+				Annotations: map[string]string{
+					modelhubv1alpha1.AnnotationAcceptLicense: "true",
+					modelhubv1alpha1.AnnotationMounts:        `[{"name":"llama-gated","mountPath":"/models/base"},{"kind":"Model","name":"priv-adapter","mountPath":"/models/lora"}]`,
+				},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "busybox"}}},
+		}
+		Expect(k8sClient.Create(ctx, pTenant)).To(Succeed())
+		Expect(pTenant.Spec.Volumes).To(HaveLen(2))
 	})
 
 	It("rejects unknown volume handle placeholders", func() {

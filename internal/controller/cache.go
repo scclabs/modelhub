@@ -34,6 +34,9 @@ func CacheOptions() cache.Options {
 	managed := labels.SelectorFromSet(labels.Set{
 		modelhubv1alpha1.LabelManaged: modelhubv1alpha1.LabelManagedValue,
 	})
+	hasMounts := labels.SelectorFromSet(labels.Set{
+		modelhubv1alpha1.LabelHasMounts: modelhubv1alpha1.LabelManagedValue,
+	})
 	return cache.Options{
 		DefaultTransform: StripCommonMetadata,
 		ByObject: map[client.Object]cache.ByObject{
@@ -47,6 +50,10 @@ func CacheOptions() cache.Options {
 			&corev1.PersistentVolumeClaim{}: {
 				Label:     managed,
 				Transform: TransformPersistentVolumeClaim,
+			},
+			&corev1.Pod{}: {
+				Label:     hasMounts,
+				Transform: TransformMountedPod,
 			},
 		},
 	}
@@ -111,4 +118,25 @@ func TransformPersistentVolumeClaim(obj any) (any, error) {
 	pvc.Finalizers = nil
 	pvc.Status = corev1.PersistentVolumeClaimStatus{Phase: pvc.Status.Phase}
 	return pvc, nil
+}
+
+// TransformMountedPod trims cached Pods with modelhub mounts down to the minimal
+// fields required for version usage tracking (resolved annotation and phase).
+func TransformMountedPod(obj any) (any, error) {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return StripCommonMetadata(obj)
+	}
+	resolved := pod.Annotations[modelhubv1alpha1.AnnotationResolved]
+	pod.ManagedFields = nil
+	pod.Finalizers = nil
+	pod.OwnerReferences = nil
+	if resolved != "" {
+		pod.Annotations = map[string]string{modelhubv1alpha1.AnnotationResolved: resolved}
+	} else {
+		pod.Annotations = nil
+	}
+	pod.Spec = corev1.PodSpec{}
+	pod.Status = corev1.PodStatus{Phase: pod.Status.Phase}
+	return pod, nil
 }

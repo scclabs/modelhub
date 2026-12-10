@@ -56,20 +56,60 @@ const (
 	SourceTypeManual       SourceType = "Manual"
 )
 
-// ModelReference pins a ClusterModel version.
+// ModelReference pins a ClusterModel or namespaced Model version.
 type ModelReference struct {
-	// name of the ClusterModel.
+	// kind selects ClusterModel (default) or Model (namespaced, same namespace).
+	// +kubebuilder:validation:Enum=ClusterModel;Model
+	// +optional
+	Kind MountKind `json:"kind,omitempty"`
+
+	// name of the model.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	// +required
 	Name string `json:"name"`
 
-	// version of the ClusterModel. "current" is reserved and cannot be pinned.
+	// version of the model. "current" is reserved and cannot be pinned.
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:XValidation:rule="self != 'current'",message="'current' is reserved"
 	// +required
 	Version string `json:"version"`
+}
+
+// EffectiveKind returns the referenced kind, defaulting to ClusterModel.
+func (r ModelReference) EffectiveKind() MountKind {
+	if r.Kind == "" {
+		return MountKindClusterModel
+	}
+	return r.Kind
+}
+
+// ModelAccessPolicy defines admission-level mount access controls for a model.
+// Note: This is an admission-layer control; hard data isolation still requires
+// placing models in separate ClusterModelPools.
+type ModelAccessPolicy struct {
+	// namespaceSelector restricts which namespaces may mount this model via the pod webhook.
+	// +optional
+	NamespaceSelector *metav1.LabelSelector `json:"namespaceSelector,omitempty"`
+
+	// requireLicenseAcceptance requires pods to carry annotation
+	// modelhub.scclabs.dev/accept-license set to "true" or containing this model name.
+	// +optional
+	RequireLicenseAcceptance bool `json:"requireLicenseAcceptance,omitempty"`
+}
+
+// VersionUsage tracks active pod mounts for a specific model version.
+type VersionUsage struct {
+	// version name.
+	Version string `json:"version"`
+
+	// activePods is the number of non-terminated pods currently mounting this version.
+	ActivePods int32 `json:"activePods"`
+
+	// lastUpdated is when the count was last refreshed.
+	// +optional
+	LastUpdated *metav1.Time `json:"lastUpdated,omitempty"`
 }
 
 // LoRASpec captures adapter rank, alpha, and target transformer modules.

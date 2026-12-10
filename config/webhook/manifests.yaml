@@ -70,3 +70,43 @@ webhooks:
     resources:
     - clustermodelpools
   sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-modelhub-scclabs-dev-v1alpha1-model
+  failurePolicy: Fail
+  name: vmodel-v1alpha1.modelhub.scclabs.dev
+  rules:
+  - apiGroups:
+    - modelhub.scclabs.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - models
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-modelhub-scclabs-dev-v1alpha1-modelsyncjob
+  failurePolicy: Fail
+  name: vmodelsyncjob-v1alpha1.modelhub.scclabs.dev
+  rules:
+  - apiGroups:
+    - modelhub.scclabs.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - modelsyncjobs
+  sideEffects: None

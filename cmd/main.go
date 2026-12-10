@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
@@ -40,6 +41,7 @@ import (
 
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 	"github.com/scclabs/modelhub/internal/controller"
+	"github.com/scclabs/modelhub/internal/metrics"
 	"github.com/scclabs/modelhub/internal/selection"
 	webhookv1 "github.com/scclabs/modelhub/internal/webhook/v1"
 	webhookv1alpha1 "github.com/scclabs/modelhub/internal/webhook/v1alpha1"
@@ -71,6 +73,7 @@ type options struct {
 	kubeAPIBurst                     int
 	poolConcurrency                  int
 	modelConcurrency                 int
+	publishImage                     string
 }
 
 func main() {
@@ -97,7 +100,9 @@ func main() {
 	flag.Float64Var(&o.kubeAPIQPS, "kube-api-qps", 100, "QPS limit for Kubernetes API requests.")
 	flag.IntVar(&o.kubeAPIBurst, "kube-api-burst", 200, "Burst limit for Kubernetes API requests.")
 	flag.IntVar(&o.poolConcurrency, "pool-concurrency", 2, "Max concurrent reconciles for ClusterModelPool.")
-	flag.IntVar(&o.modelConcurrency, "model-concurrency", 4, "Max concurrent reconciles for ClusterModel.")
+	flag.IntVar(&o.modelConcurrency, "model-concurrency", 4, "Max concurrent reconciles for ClusterModel and Model.")
+	flag.StringVar(&o.publishImage, "publish-image", os.Getenv("MODELHUB_PUBLISH_IMAGE"),
+		"Default container image for ModelSyncJob and ModelWarmup Jobs.")
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -166,6 +171,27 @@ func run(o options) error {
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup clustermodel controller: %w", err)
 	}
+	if err := (&controller.ModelReconciler{
+		Client:                  mgr.GetClient(),
+		Scheme:                  mgr.GetScheme(),
+		MaxConcurrentReconciles: o.modelConcurrency,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setup model controller: %w", err)
+	}
+	if err := (&controller.ModelSyncJobReconciler{
+		Client:       mgr.GetClient(),
+		Scheme:       mgr.GetScheme(),
+		DefaultImage: o.publishImage,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setup modelsyncjob controller: %w", err)
+	}
+	if err := (&controller.ModelWarmupReconciler{
+		Client:       mgr.GetClient(),
+		Scheme:       mgr.GetScheme(),
+		DefaultImage: o.publishImage,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setup modelwarmup controller: %w", err)
+	}
 
 	certsReady := make(chan struct{})
 	if webhooksEnabled && o.certRotation {
@@ -204,6 +230,17 @@ func run(o options) error {
 				os.Exit(1)
 			}
 			setupLog.Info("Webhooks registered")
+			_ = metrics.ObserveCertExpiry(o.webhookCertPath, o.certSecret)
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					_ = metrics.ObserveCertExpiry(o.webhookCertPath, o.certSecret)
+				}
+			}
 		}()
 	}
 	// +kubebuilder:scaffold:builder
@@ -235,7 +272,13 @@ func setupWebhooks(mgr ctrl.Manager, excluded selection.Excluded) error {
 		return fmt.Errorf("setup pool webhook: %w", err)
 	}
 	if err := webhookv1alpha1.SetupClusterModelWebhookWithManager(mgr); err != nil {
+		return fmt.Errorf("setup clustermodel webhook: %w", err)
+	}
+	if err := webhookv1alpha1.SetupModelWebhookWithManager(mgr); err != nil {
 		return fmt.Errorf("setup model webhook: %w", err)
+	}
+	if err := webhookv1alpha1.SetupModelSyncJobWebhookWithManager(mgr); err != nil {
+		return fmt.Errorf("setup modelsyncjob webhook: %w", err)
 	}
 	if err := webhookv1.SetupPodWebhookWithManager(mgr, excluded); err != nil {
 		return fmt.Errorf("setup pod webhook: %w", err)

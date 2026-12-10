@@ -27,6 +27,7 @@ func TestParse(t *testing.T) {
 		`[{"pool":"public-main","mountPath":"/models"}]`,
 		`[{"pool":"*","mountPath":"/models","containerNames":["dev"]}]`,
 		`[{"kind":"ClusterModel","name":"a","mountPath":"/a"}]`,
+		`[{"kind":"Model","name":"a","mountPath":"/a","injectServingEnv":true}]`,
 	}
 	for _, raw := range ok {
 		if _, err := Parse(raw); err != nil {
@@ -40,7 +41,8 @@ func TestParse(t *testing.T) {
 		`[{"name":"a","pool":"p","mountPath":"/a"}]`:                 "mutually exclusive",
 		`[{"mountPath":"/a"}]`:                                       "one of name or pool",
 		`[{"pool":"p","version":"v1","mountPath":"/a"}]`:             "version cannot",
-		`[{"kind":"Model","name":"a","mountPath":"/a"}]`:             "not supported",
+		`[{"kind":"Unknown","name":"a","mountPath":"/a"}]`:           "not supported",
+		`[{"kind":"Model","pool":"p","mountPath":"/a"}]`:             "cannot be combined",
 		`[{"name":"a","version":"current","mountPath":"/a"}]`:        "reserved",
 		`[{"name":"a","mountPath":"/a","extra":1}]`:                  "unknown field",
 		`[{"name":"a","mountPath":"/a"}] {"trailing":true}`:          "trailing data",

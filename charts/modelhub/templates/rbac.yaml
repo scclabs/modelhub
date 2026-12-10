@@ -60,6 +60,18 @@ subjects:
     name: {{ include "modelhub.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
+{{- if .Values.metrics.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "modelhub.fullname" . }}-metrics-reader
+  labels:
+    {{- include "modelhub.labels" . | nindent 4 }}
+rules:
+  - nonResourceURLs: [/metrics]
+    verbs: [get]
+{{- end }}
 ---
 # Leader election and the webhook certificate Secret live in the release namespace.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -115,7 +127,7 @@ metadata:
     {{- end }}
 rules:
   - apiGroups: [modelhub.scclabs.dev]
-    resources: [clustermodelpools, clustermodels]
+    resources: [clustermodelpools, clustermodels, models]
     verbs: [get, list, watch]
 {{- if .Values.rbac.modelViewer.bindAuthenticated }}
 ---
@@ -144,8 +156,8 @@ metadata:
     {{- include "modelhub.labels" . | nindent 4 }}
 rules:
   - apiGroups: [modelhub.scclabs.dev]
-    resources: [clustermodelpools, clustermodels]
+    resources: [clustermodelpools, clustermodels, models, modelsyncjobs, modelwarmups]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [modelhub.scclabs.dev]
-    resources: [clustermodelpools/status, clustermodels/status]
+    resources: [clustermodelpools/status, clustermodels/status, models/status, modelsyncjobs/status, modelwarmups/status]
     verbs: [get]

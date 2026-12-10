@@ -60,10 +60,11 @@ func PoolSelector(pool *modelhubv1alpha1.ClusterModelPool) (labels.Selector, err
 	return sel, nil
 }
 
-// Selects reports whether a public pool should be projected into ns.
+// Selects reports whether a pool should be projected into ns.
 // Terminating namespaces are never selected.
 func Selects(pool *modelhubv1alpha1.ClusterModelPool, ns *corev1.Namespace, excluded Excluded) (bool, error) {
-	if pool.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic {
+	purpose := pool.EffectivePurpose()
+	if purpose != modelhubv1alpha1.PoolPurposePublic && purpose != modelhubv1alpha1.PoolPurposeTenantManaged {
 		return false, nil
 	}
 	if excluded.Has(ns.Name) || ns.DeletionTimestamp != nil {
@@ -88,10 +89,11 @@ func Selects(pool *modelhubv1alpha1.ClusterModelPool, ns *corev1.Namespace, excl
 	return sel.Matches(labels.Set(ns.Labels)), nil
 }
 
-// SelectsWithSelector reports whether a public pool with a pre-parsed
+// SelectsWithSelector reports whether a pool with a pre-parsed
 // selector should be projected into ns. Terminating namespaces are never selected.
 func SelectsWithSelector(pool *modelhubv1alpha1.ClusterModelPool, ns *corev1.Namespace, excluded Excluded, sel labels.Selector) bool {
-	if pool.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic {
+	purpose := pool.EffectivePurpose()
+	if purpose != modelhubv1alpha1.PoolPurposePublic && purpose != modelhubv1alpha1.PoolPurposeTenantManaged {
 		return false
 	}
 	if excluded.Has(ns.Name) || ns.DeletionTimestamp != nil {

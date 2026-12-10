@@ -82,8 +82,11 @@ func Validate(r *modelhubv1alpha1.MountRequest) error {
 	case r.Pool != "" && r.Version != "":
 		return errors.New("version cannot be combined with pool")
 	}
-	if r.Kind != modelhubv1alpha1.MountKindClusterModel {
-		return fmt.Errorf("kind %q is not supported yet; only %s is", r.Kind, modelhubv1alpha1.MountKindClusterModel)
+	if r.Kind != modelhubv1alpha1.MountKindClusterModel && r.Kind != modelhubv1alpha1.MountKindModel {
+		return fmt.Errorf("kind %q is not supported; use %s or %s", r.Kind, modelhubv1alpha1.MountKindClusterModel, modelhubv1alpha1.MountKindModel)
+	}
+	if r.Pool != "" && r.Kind == modelhubv1alpha1.MountKindModel {
+		return errors.New("pool cannot be combined with kind Model")
 	}
 	if r.Name != "" && strings.ContainsAny(r.Name, "/\\\x00") {
 		return fmt.Errorf("name %q contains a forbidden character", r.Name)

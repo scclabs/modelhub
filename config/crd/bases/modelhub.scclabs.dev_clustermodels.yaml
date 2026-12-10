@@ -63,6 +63,63 @@ spec:
               The directory of a version is always <metadata.name>/<version> under the
               pool root.
             properties:
+              accessPolicy:
+                description: accessPolicy optionally restricts which namespaces or
+                  pods may mount this model.
+                properties:
+                  namespaceSelector:
+                    description: namespaceSelector restricts which namespaces may
+                      mount this model via the pod webhook.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  requireLicenseAcceptance:
+                    description: |-
+                      requireLicenseAcceptance requires pods to carry annotation
+                      modelhub.scclabs.dev/accept-license set to "true" or containing this model name.
+                    type: boolean
+                type: object
               artifactType:
                 default: FullWeight
                 description: |-
@@ -82,14 +139,21 @@ spec:
                   DraftModel was built for. Required for those types, forbidden for
                   FullWeight, and immutable.
                 properties:
+                  kind:
+                    description: kind selects ClusterModel (default) or Model (namespaced,
+                      same namespace).
+                    enum:
+                    - ClusterModel
+                    - Model
+                    type: string
                   name:
-                    description: name of the ClusterModel.
+                    description: name of the model.
                     maxLength: 63
                     minLength: 1
                     type: string
                   version:
-                    description: version of the ClusterModel. "current" is reserved
-                      and cannot be pinned.
+                    description: version of the model. "current" is reserved and cannot
+                      be pinned.
                     maxLength: 63
                     pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$
                     type: string
@@ -193,14 +257,21 @@ spec:
                           description: ParentModelRef links to the model version this
                             one was derived from.
                           properties:
+                            kind:
+                              description: kind selects ClusterModel (default) or
+                                Model (namespaced, same namespace).
+                              enum:
+                              - ClusterModel
+                              - Model
+                              type: string
                             name:
-                              description: name of the ClusterModel.
+                              description: name of the model.
                               maxLength: 63
                               minLength: 1
                               type: string
                             version:
-                              description: version of the ClusterModel. "current"
-                                is reserved and cannot be pinned.
+                              description: version of the model. "current" is reserved
+                                and cannot be pinned.
                               maxLength: 63
                               pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$
                               type: string
@@ -462,6 +533,32 @@ spec:
                 description: readyVersions counts Ready and Deprecated versions.
                 format: int32
                 type: integer
+              versionUsage:
+                description: versionUsage reports active pod mounts per version.
+                items:
+                  description: VersionUsage tracks active pod mounts for a specific
+                    model version.
+                  properties:
+                    activePods:
+                      description: activePods is the number of non-terminated pods
+                        currently mounting this version.
+                      format: int32
+                      type: integer
+                    lastUpdated:
+                      description: lastUpdated is when the count was last refreshed.
+                      format: date-time
+                      type: string
+                    version:
+                      description: version name.
+                      type: string
+                  required:
+                  - activePods
+                  - version
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - version
+                x-kubernetes-list-type: map
             type: object
         required:
         - spec

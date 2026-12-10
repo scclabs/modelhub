@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -50,18 +51,25 @@ const (
 )
 
 const usage = `Usage:
-  modelhub-publish download    (--out DIR | --root DIR --model NAME --version V) --repo-id ORG/REPO
-                               [--provider HuggingFace|ModelScope] [--revision REV] [--endpoint URL]
-                               [--include GLOBS] [--exclude GLOBS] [--concurrency N]
+  modelhub-publish download    (--out DIR | --root DIR --model NAME --version V)
+                               [--provider HuggingFace|ModelScope|S3|OCI] [--repo-id ORG/REPO]
+                               [--bucket BUCKET --prefix PREFIX --region REGION]
+                               [--revision REV] [--endpoint URL] [--include GLOBS] [--exclude GLOBS] [--concurrency N]
   modelhub-publish inspect     --dir DIR [--artifact-type T] [--allow-unsafe-formats] [--digest=false]
   modelhub-publish publish     --root DIR --model NAME --version V [--register] [--set-default]
                                [--dedup] [--allow-unsafe-formats] [--include-training-states]
   modelhub-publish set-default --root DIR --model NAME --version V
   modelhub-publish deprecate   --model NAME --version V
+  modelhub-publish gc          --root DIR [--dry-run=true] [--staging-ttl 24h] [--blob-grace 1h] [--prune-unregistered]
+  modelhub-publish verify      --root DIR [--model NAME] [--version V] [--pool POOL] [--concurrency N]
+  modelhub-publish promote     --from-root DIR --to-root DIR --namespace NS --model NAME --version V --to-pool POOL
+                               [--to-model NAME] [--to-version V] [--set-default] [--dedup]
+  modelhub-publish export      --out DIR [--pool POOL] [--model NAME]
+  modelhub-publish warmup      --dir DIR [--concurrency N]
 
 --root is the pool storage root that contains staging/, published/ and blobs/.
 The kube context comes from KUBECONFIG or the in-cluster service account.
-Hub tokens are read from --token, HF_TOKEN or MODELSCOPE_API_TOKEN.
+Credentials: --token, HF_TOKEN, MODELSCOPE_API_TOKEN, AWS_ACCESS_KEY_ID/SECRET, OCI_USERNAME/PASSWORD.
 `
 
 func main() {
@@ -89,11 +97,24 @@ type options struct {
 
 	// download
 	out, provider, repoID, revision, endpoint, token string
+	bucket, prefix, region                           string
 	include, exclude                                 string
 
-	// inspect
+	// inspect / warmup
 	dir    string
 	digest bool
+
+	// gc
+	dryRun            bool
+	stagingTTL        time.Duration
+	blobGrace         time.Duration
+	pruneUnregistered bool
+
+	// verify / export
+	pool string
+
+	// promote
+	fromRoot, toRoot, namespace, toPool, toModel, toVersion string
 }
 
 func run(ctx context.Context, cmd string, args []string) error {
@@ -115,12 +136,27 @@ func run(ctx context.Context, cmd string, args []string) error {
 	fs.StringVar(&o.provider, "provider", string(hub.ProviderHuggingFace), "HuggingFace or ModelScope")
 	fs.StringVar(&o.repoID, "repo-id", "", "hub repository, e.g. Qwen/Qwen3-32B")
 	fs.StringVar(&o.revision, "revision", "", "hub branch, tag or commit")
-	fs.StringVar(&o.endpoint, "endpoint", "", "hub endpoint or mirror (HuggingFace also honours HF_ENDPOINT)")
+	fs.StringVar(&o.endpoint, "endpoint", "", "hub or S3/OCI endpoint URL (HuggingFace also honours HF_ENDPOINT)")
 	fs.StringVar(&o.token, "token", "", "hub access token")
+	fs.StringVar(&o.bucket, "bucket", "", "S3 bucket name (provider=S3)")
+	fs.StringVar(&o.prefix, "prefix", "", "S3 key prefix (provider=S3)")
+	fs.StringVar(&o.region, "region", "us-east-1", "S3 region (provider=S3)")
 	fs.StringVar(&o.include, "include", "", "comma separated globs to download")
 	fs.StringVar(&o.exclude, "exclude", "", "comma separated globs to skip")
-	fs.StringVar(&o.dir, "dir", "", "directory to inspect")
+	fs.StringVar(&o.dir, "dir", "", "directory to inspect or warm up")
 	fs.BoolVar(&o.digest, "digest", true, "inspect: also compute the content digest (reads every byte)")
+	fs.BoolVar(&o.dryRun, "dry-run", true, "gc: report candidates without deleting")
+	fs.DurationVar(&o.stagingTTL, "staging-ttl", 24*time.Hour, "gc: minimum age of staging directories before cleanup")
+	fs.DurationVar(&o.blobGrace, "blob-grace", time.Hour, "gc: minimum age of orphan blobs before cleanup")
+	fs.BoolVar(&o.pruneUnregistered, "prune-unregistered", false,
+		"gc: remove published directories not registered on any ClusterModel")
+	fs.StringVar(&o.pool, "pool", "", "verify/export: filter by ClusterModelPool name")
+	fs.StringVar(&o.fromRoot, "from-root", "", "promote: source tenant pool root")
+	fs.StringVar(&o.toRoot, "to-root", "", "promote: destination public pool root")
+	fs.StringVar(&o.namespace, "namespace", "", "promote: source Model namespace")
+	fs.StringVar(&o.toPool, "to-pool", "", "promote: destination ClusterModelPool name")
+	fs.StringVar(&o.toModel, "to-model", "", "promote: destination ClusterModel name (defaults to --model)")
+	fs.StringVar(&o.toVersion, "to-version", "", "promote: destination version (defaults to --version)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -130,6 +166,16 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return runDownload(ctx, o)
 	case "inspect":
 		return runInspect(o)
+	case "gc":
+		return runGC(ctx, o)
+	case "verify":
+		return runVerify(ctx, o)
+	case "promote":
+		return runPromote(ctx, o)
+	case "export":
+		return runExport(ctx, o)
+	case "warmup":
+		return runWarmup(ctx, o)
 	case cmdPublish, cmdSetDefault, cmdDeprecate:
 	default:
 		fmt.Fprint(os.Stderr, usage)
@@ -285,6 +331,14 @@ func runDownload(ctx context.Context, o options) error {
 		Revision:              o.revision,
 		Endpoint:              o.endpoint,
 		Token:                 token,
+		Bucket:                o.bucket,
+		Prefix:                o.prefix,
+		Region:                o.region,
+		AccessKeyID:           os.Getenv("AWS_ACCESS_KEY_ID"),
+		SecretAccessKey:       os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		SessionToken:          os.Getenv("AWS_SESSION_TOKEN"),
+		Username:              os.Getenv("OCI_USERNAME"),
+		Password:              os.Getenv("OCI_PASSWORD"),
 		OutDir:                out,
 		Concurrency:           o.concurrency,
 		Include:               splitList(o.include),
@@ -294,9 +348,121 @@ func runDownload(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
+	src := o.repoID
+	if provider == hub.ProviderS3 {
+		src = "s3://" + o.bucket + "/" + o.prefix
+	}
 	fmt.Printf("downloaded %s@%s to %s: %d files (%d new, %d already present), %s\n",
-		o.repoID, res.Revision, out, res.Files, res.Downloaded, res.Skipped, publish.HumanSize(res.Bytes))
+		src, res.Revision, out, res.Files, res.Downloaded, res.Skipped, publish.HumanSize(res.Bytes))
 	return nil
+}
+
+func runGC(ctx context.Context, o options) error {
+	var c client.Reader
+	if o.pruneUnregistered && !o.skipAPI {
+		cl, err := newClient()
+		if err != nil {
+			return err
+		}
+		c = cl
+	}
+	res, err := publish.GC(ctx, publish.GCOptions{
+		Root:              o.root,
+		DryRun:            o.dryRun,
+		StagingTTL:        o.stagingTTL,
+		BlobGracePeriod:   o.blobGrace,
+		PruneUnregistered: o.pruneUnregistered,
+		Client:            c,
+	})
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func runVerify(ctx context.Context, o options) error {
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	rep, err := publish.Verify(ctx, publish.VerifyOptions{
+		Root:        o.root,
+		Model:       o.name,
+		Version:     o.version,
+		Pool:        o.pool,
+		Concurrency: o.concurrency,
+		Client:      c,
+	})
+	if err != nil {
+		return err
+	}
+	if err := printJSON(rep); err != nil {
+		return err
+	}
+	if rep.Failed > 0 {
+		return fmt.Errorf("verification failed for %d item(s)", rep.Failed)
+	}
+	return nil
+}
+
+func runPromote(ctx context.Context, o options) error {
+	var c client.Client
+	if !o.skipAPI {
+		var err error
+		if c, err = newClient(); err != nil {
+			return err
+		}
+	}
+	res, err := publish.Promote(ctx, publish.PromoteOptions{
+		FromRoot:    o.fromRoot,
+		ToRoot:      o.toRoot,
+		Namespace:   o.namespace,
+		FromModel:   o.name,
+		FromVersion: o.version,
+		ToPool:      o.toPool,
+		ToModel:     o.toModel,
+		ToVersion:   o.toVersion,
+		SetDefault:  o.setDefault,
+		Dedup:       o.dedup,
+		AllowUnsafe: o.allowUnsafe,
+		Concurrency: o.concurrency,
+		Client:      c,
+	})
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func runExport(ctx context.Context, o options) error {
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	res, err := publish.Export(ctx, publish.ExportOptions{
+		OutDir: o.out,
+		Pool:   o.pool,
+		Model:  o.name,
+		Client: c,
+	})
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func runWarmup(ctx context.Context, o options) error {
+	res, err := publish.Warmup(ctx, o.dir, o.concurrency)
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func printJSON(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 type inspectReport struct {

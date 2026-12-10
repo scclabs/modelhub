@@ -77,9 +77,20 @@ func ModelEnv(model string) string {
 	return "MODEL_" + envToken(model) + "_DIR"
 }
 
+// ModelEnvPrefix returns "MODEL_<TOKEN>_" for auxiliary serving metadata variables.
+func ModelEnvPrefix(model string) string {
+	return "MODEL_" + envToken(model) + "_"
+}
+
 // PoolEnv is the variable pointing at a pool mount.
 func PoolEnv(pool string) string {
 	return "MODELHUB_POOL_" + envToken(pool) + "_DIR"
+}
+
+// WarmupNodeLabelKey returns the deterministic node label key for a warmed ClusterModel version.
+func WarmupNodeLabelKey(model, version string) string {
+	sum := sha256.Sum256([]byte(model + "/" + version))
+	return "modelhub.scclabs.dev/warmed-" + hex.EncodeToString(sum[:])[:12]
 }
 
 // ModelsRootEnv points at the parent directory of a wildcard pool mount.

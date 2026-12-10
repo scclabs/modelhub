@@ -1,0 +1,95 @@
+/*
+Copyright 2026 Taizeng Wu.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+)
+
+// SetupModelSyncJobWebhookWithManager registers the ModelSyncJob validator.
+func SetupModelSyncJobWebhookWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewWebhookManagedBy(mgr, &modelhubv1alpha1.ModelSyncJob{}).
+		WithValidator(&ModelSyncJobValidator{Client: mgr.GetClient()}).
+		Complete()
+}
+
+// +kubebuilder:webhook:path=/validate-modelhub-scclabs-dev-v1alpha1-modelsyncjob,mutating=false,failurePolicy=fail,sideEffects=None,groups=modelhub.scclabs.dev,resources=modelsyncjobs,verbs=create;update,versions=v1alpha1,name=vmodelsyncjob-v1alpha1.modelhub.scclabs.dev,admissionReviewVersions=v1
+
+// ModelSyncJobValidator validates ModelSyncJob specs.
+type ModelSyncJobValidator struct {
+	Client client.Reader
+}
+
+// ValidateCreate implements admission.Validator.
+func (v *ModelSyncJobValidator) ValidateCreate(ctx context.Context, obj *modelhubv1alpha1.ModelSyncJob) (admission.Warnings, error) {
+	start := time.Now()
+	err := v.validate(ctx, obj)
+	recordValidatingMetric("modelsyncjob", start, err)
+	return nil, err
+}
+
+// ValidateUpdate implements admission.Validator.
+func (v *ModelSyncJobValidator) ValidateUpdate(ctx context.Context, _, newObj *modelhubv1alpha1.ModelSyncJob) (admission.Warnings, error) {
+	if !newObj.DeletionTimestamp.IsZero() {
+		return nil, nil
+	}
+	start := time.Now()
+	err := v.validate(ctx, newObj)
+	recordValidatingMetric("modelsyncjob", start, err)
+	return nil, err
+}
+
+// ValidateDelete implements admission.Validator.
+func (v *ModelSyncJobValidator) ValidateDelete(_ context.Context, _ *modelhubv1alpha1.ModelSyncJob) (admission.Warnings, error) {
+	return nil, nil
+}
+
+func (v *ModelSyncJobValidator) validate(ctx context.Context, obj *modelhubv1alpha1.ModelSyncJob) error {
+	pool := &modelhubv1alpha1.ClusterModelPool{}
+	if err := v.Client.Get(ctx, types.NamespacedName{Name: obj.Spec.PoolRef}, pool); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("spec.poolRef: ClusterModelPool %q not found", obj.Spec.PoolRef)
+		}
+		return err
+	}
+	if !pool.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("spec.poolRef: ClusterModelPool %q is being deleted", obj.Spec.PoolRef)
+	}
+	switch obj.Spec.Source.Provider {
+	case modelhubv1alpha1.SyncProviderS3:
+		if obj.Spec.Source.Bucket == "" {
+			return fmt.Errorf("spec.source.bucket is required when provider is S3")
+		}
+	case modelhubv1alpha1.SyncProviderHuggingFace, modelhubv1alpha1.SyncProviderModelScope, modelhubv1alpha1.SyncProviderOCI:
+		if obj.Spec.Source.RepoID == "" {
+			return fmt.Errorf("spec.source.repoID is required when provider is %s", obj.Spec.Source.Provider)
+		}
+	default:
+		return fmt.Errorf("spec.source.provider %q is not supported", obj.Spec.Source.Provider)
+	}
+	return nil
+}

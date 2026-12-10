@@ -19,8 +19,10 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,10 +47,18 @@ type ClusterModelValidator struct {
 
 // ValidateCreate implements admission.Validator.
 func (v *ClusterModelValidator) ValidateCreate(ctx context.Context, obj *modelhubv1alpha1.ClusterModel) (admission.Warnings, error) {
-	if err := v.validatePool(ctx, obj); err != nil {
+	start := time.Now()
+	if err := validateAccessPolicy(obj.Spec.AccessPolicy); err != nil {
+		recordValidatingMetric("clustermodel", start, err)
 		return nil, err
 	}
-	return v.validateBaseModel(ctx, obj)
+	if err := v.validatePool(ctx, obj); err != nil {
+		recordValidatingMetric("clustermodel", start, err)
+		return nil, err
+	}
+	warns, err := v.validateBaseModel(ctx, obj)
+	recordValidatingMetric("clustermodel", start, err)
+	return warns, err
 }
 
 // ValidateUpdate implements admission.Validator.
@@ -56,29 +66,50 @@ func (v *ClusterModelValidator) ValidateUpdate(_ context.Context, oldObj, newObj
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
-	for i := range oldObj.Spec.Versions {
-		old := &oldObj.Spec.Versions[i]
+	start := time.Now()
+	if err := validateAccessPolicy(newObj.Spec.AccessPolicy); err != nil {
+		recordValidatingMetric("clustermodel", start, err)
+		return nil, err
+	}
+	err := validateVersionTransitions(oldObj.Spec.Versions, newObj.FindVersion)
+	recordValidatingMetric("clustermodel", start, err)
+	return nil, err
+}
+
+func validateAccessPolicy(ap *modelhubv1alpha1.ModelAccessPolicy) error {
+	if ap == nil || ap.NamespaceSelector == nil {
+		return nil
+	}
+	if _, err := metav1.LabelSelectorAsSelector(ap.NamespaceSelector); err != nil {
+		return fmt.Errorf("spec.accessPolicy.namespaceSelector: %w", err)
+	}
+	return nil
+}
+
+func validateVersionTransitions(oldVersions []modelhubv1alpha1.ModelVersion, findNew func(string) (modelhubv1alpha1.ModelVersion, bool)) error {
+	for i := range oldVersions {
+		old := &oldVersions[i]
 		if !old.Mountable() {
 			continue
 		}
-		cur, ok := newObj.FindVersion(old.Version)
+		cur, ok := findNew(old.Version)
 		if !ok {
 			if old.State == modelhubv1alpha1.VersionStateReady {
-				return nil, fmt.Errorf("version %q is Ready and cannot be removed; set it to Deprecated first", old.Version)
+				return fmt.Errorf("version %q is Ready and cannot be removed; set it to Deprecated first", old.Version)
 			}
 			continue
 		}
 		if cur.State == modelhubv1alpha1.VersionStatePreparing {
-			return nil, fmt.Errorf("version %q is %s and cannot go back to Preparing; published versions are immutable", old.Version, old.State)
+			return fmt.Errorf("version %q is %s and cannot go back to Preparing; published versions are immutable", old.Version, old.State)
 		}
 		if old.Digest != "" && cur.Digest != old.Digest {
-			return nil, fmt.Errorf("version %q digest cannot change once published", old.Version)
+			return fmt.Errorf("version %q digest cannot change once published", old.Version)
 		}
 		if old.UnsafeSerialization && !cur.UnsafeSerialization {
-			return nil, fmt.Errorf("version %q unsafeSerialization cannot be cleared once published", old.Version)
+			return fmt.Errorf("version %q unsafeSerialization cannot be cleared once published", old.Version)
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // ValidateDelete implements admission.Validator.

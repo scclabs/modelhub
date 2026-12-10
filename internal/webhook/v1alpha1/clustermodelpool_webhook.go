@@ -21,12 +21,14 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
+	"github.com/scclabs/modelhub/internal/metrics"
 	"github.com/scclabs/modelhub/internal/naming"
 )
 
@@ -44,7 +46,10 @@ type ClusterModelPoolValidator struct{}
 
 // ValidateCreate implements admission.Validator.
 func (v *ClusterModelPoolValidator) ValidateCreate(_ context.Context, obj *modelhubv1alpha1.ClusterModelPool) (admission.Warnings, error) {
-	return nil, validatePool(obj)
+	start := time.Now()
+	err := validatePool(obj)
+	recordValidatingMetric("clustermodelpool", start, err)
+	return nil, err
 }
 
 // ValidateUpdate implements admission.Validator.
@@ -53,7 +58,19 @@ func (v *ClusterModelPoolValidator) ValidateUpdate(_ context.Context, _, newObj 
 		// Let finalizer removal through even if the spec became invalid.
 		return nil, nil
 	}
-	return nil, validatePool(newObj)
+	start := time.Now()
+	err := validatePool(newObj)
+	recordValidatingMetric("clustermodelpool", start, err)
+	return nil, err
+}
+
+func recordValidatingMetric(name string, start time.Time, err error) {
+	metrics.WebhookDurationSeconds.WithLabelValues(name).Observe(time.Since(start).Seconds())
+	if err != nil {
+		metrics.WebhookRequestsTotal.WithLabelValues(name, "denied", "validation").Inc()
+	} else {
+		metrics.WebhookRequestsTotal.WithLabelValues(name, "allowed", "ok").Inc()
+	}
 }
 
 // ValidateDelete implements admission.Validator. Deletion is guarded by the
@@ -63,8 +80,9 @@ func (v *ClusterModelPoolValidator) ValidateDelete(_ context.Context, _ *modelhu
 }
 
 func validatePool(p *modelhubv1alpha1.ClusterModelPool) error {
-	if p.EffectivePurpose() != modelhubv1alpha1.PoolPurposePublic {
-		return fmt.Errorf("spec.purpose %q is not supported yet; only Public pools are", p.Spec.Purpose)
+	purpose := p.EffectivePurpose()
+	if purpose != modelhubv1alpha1.PoolPurposePublic && purpose != modelhubv1alpha1.PoolPurposeTenantManaged {
+		return fmt.Errorf("spec.purpose %q is not supported", p.Spec.Purpose)
 	}
 	if p.Spec.NamespaceSelector != nil {
 		if _, err := metav1.LabelSelectorAsSelector(p.Spec.NamespaceSelector); err != nil {
@@ -72,22 +90,13 @@ func validatePool(p *modelhubv1alpha1.ClusterModelPool) error {
 		}
 	}
 	if c := p.Spec.Source.CSI; c != nil {
-		if naming.UnknownPlaceholder(c.VolumeHandleTemplate) {
-			return fmt.Errorf("spec.source.csi.volumeHandleTemplate %q: only {pool} and {namespace} are supported", c.VolumeHandleTemplate)
-		}
-		if c.NodePublishSecretRef != nil && (c.NodePublishSecretRef.Name == "" || c.NodePublishSecretRef.Namespace == "") {
-			return fmt.Errorf("spec.source.csi.nodePublishSecretRef must specify both name and namespace")
-		}
-		if c.NodeStageSecretRef != nil && (c.NodeStageSecretRef.Name == "" || c.NodeStageSecretRef.Namespace == "") {
-			return fmt.Errorf("spec.source.csi.nodeStageSecretRef must specify both name and namespace")
+		if err := validateCSISource(c, purpose); err != nil {
+			return err
 		}
 	}
 	if nfs := p.Spec.Source.NFS; nfs != nil {
-		if strings.TrimSpace(nfs.Server) == "" {
-			return fmt.Errorf("spec.source.nfs.server must not be empty")
-		}
-		if nfs.Path == "" || !strings.HasPrefix(nfs.Path, "/") || path.Clean(nfs.Path) != nfs.Path || strings.ContainsAny(nfs.Path, "\x00\\") {
-			return fmt.Errorf("spec.source.nfs.path %q must be a clean absolute path", nfs.Path)
+		if err := validateNFSSource(nfs, purpose); err != nil {
+			return err
 		}
 	}
 	for _, raw := range p.Spec.MountOptions {
@@ -104,6 +113,57 @@ func validatePool(p *modelhubv1alpha1.ClusterModelPool) error {
 	}
 	if p.Spec.Capacity.Sign() <= 0 {
 		return fmt.Errorf("spec.capacity must be positive")
+	}
+	return nil
+}
+
+func validateCSISource(c *modelhubv1alpha1.CSIPoolSource, purpose modelhubv1alpha1.PoolPurpose) error {
+	if naming.UnknownPlaceholder(c.VolumeHandleTemplate) {
+		return fmt.Errorf("spec.source.csi.volumeHandleTemplate %q: only {pool} and {namespace} are supported", c.VolumeHandleTemplate)
+	}
+	if c.NodePublishSecretRef != nil && (c.NodePublishSecretRef.Name == "" || c.NodePublishSecretRef.Namespace == "") {
+		return fmt.Errorf("spec.source.csi.nodePublishSecretRef must specify both name and namespace")
+	}
+	if c.NodeStageSecretRef != nil && (c.NodeStageSecretRef.Name == "" || c.NodeStageSecretRef.Namespace == "") {
+		return fmt.Errorf("spec.source.csi.nodeStageSecretRef must specify both name and namespace")
+	}
+	if purpose != modelhubv1alpha1.PoolPurposeTenantManaged {
+		return nil
+	}
+	hasNSIsolation := false
+	for _, val := range c.VolumeAttributes {
+		if naming.UnknownPlaceholder(val) {
+			return fmt.Errorf("spec.source.csi.volumeAttributes value %q: only {pool} and {namespace} are supported", val)
+		}
+		if strings.Contains(val, "{namespace}") {
+			hasNSIsolation = true
+		}
+	}
+	if !hasNSIsolation {
+		return fmt.Errorf("TenantManaged CSI pool must include {namespace} in at least one spec.source.csi.volumeAttributes value to isolate tenant storage roots")
+	}
+	return nil
+}
+
+func validateNFSSource(nfs *modelhubv1alpha1.NFSPoolSource, purpose modelhubv1alpha1.PoolPurpose) error {
+	if strings.TrimSpace(nfs.Server) == "" {
+		return fmt.Errorf("spec.source.nfs.server must not be empty")
+	}
+	if purpose == modelhubv1alpha1.PoolPurposeTenantManaged {
+		if !strings.Contains(nfs.Path, "{namespace}") {
+			return fmt.Errorf("TenantManaged NFS pool spec.source.nfs.path %q must contain {namespace} to isolate tenant storage roots", nfs.Path)
+		}
+		if naming.UnknownPlaceholder(nfs.Path) {
+			return fmt.Errorf("spec.source.nfs.path %q: only {pool} and {namespace} are supported", nfs.Path)
+		}
+		rendered := naming.VolumeHandle(nfs.Path, "pool", "ns")
+		if !strings.HasPrefix(rendered, "/") || path.Clean(rendered) != rendered || strings.ContainsAny(nfs.Path, "\x00\\") {
+			return fmt.Errorf("spec.source.nfs.path %q must be a clean absolute path", nfs.Path)
+		}
+		return nil
+	}
+	if nfs.Path == "" || !strings.HasPrefix(nfs.Path, "/") || path.Clean(nfs.Path) != nfs.Path || strings.ContainsAny(nfs.Path, "\x00\\") {
+		return fmt.Errorf("spec.source.nfs.path %q must be a clean absolute path", nfs.Path)
 	}
 	return nil
 }

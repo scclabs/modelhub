@@ -35,6 +35,7 @@ import (
 // projecting into N namespaces avoids repeated slice/map allocations.
 type PoolTemplate struct {
 	PoolName             string
+	Purpose              modelhubv1alpha1.PoolPurpose
 	ClaimName            string
 	Capacity             resource.Quantity
 	StorageClassName     string
@@ -49,6 +50,7 @@ type PoolTemplate struct {
 func ForPoolTemplate(pool *modelhubv1alpha1.ClusterModelPool) PoolTemplate {
 	t := PoolTemplate{
 		PoolName:         pool.Name,
+		Purpose:          pool.EffectivePurpose(),
 		ClaimName:        naming.ClaimName(pool.Name),
 		Capacity:         pool.Spec.Capacity,
 		StorageClassName: pool.EffectiveStorageClassName(),
@@ -89,19 +91,29 @@ func (t PoolTemplate) LabelsFor(namespace string) map[string]string {
 func (t PoolTemplate) PersistentVolume(namespace string) *corev1.PersistentVolume {
 	var src corev1.PersistentVolumeSource
 	if t.CSI != nil {
+		attrs := copyMap(t.CSI.VolumeAttributes)
+		if t.Purpose == modelhubv1alpha1.PoolPurposeTenantManaged && len(attrs) > 0 {
+			for k, v := range attrs {
+				attrs[k] = naming.VolumeHandle(v, t.PoolName, namespace)
+			}
+		}
 		src.CSI = &corev1.CSIPersistentVolumeSource{
 			Driver:               t.CSI.Driver,
 			VolumeHandle:         naming.VolumeHandle(t.VolumeHandleTemplate, t.PoolName, namespace),
 			ReadOnly:             true,
 			FSType:               t.CSI.FSType,
-			VolumeAttributes:     copyMap(t.CSI.VolumeAttributes),
+			VolumeAttributes:     attrs,
 			NodePublishSecretRef: t.CSI.NodePublishSecretRef.DeepCopy(),
 			NodeStageSecretRef:   t.CSI.NodeStageSecretRef.DeepCopy(),
 		}
 	} else if t.NFS != nil {
+		nfsPath := t.NFS.Path
+		if t.Purpose == modelhubv1alpha1.PoolPurposeTenantManaged {
+			nfsPath = naming.VolumeHandle(nfsPath, t.PoolName, namespace)
+		}
 		src.NFS = &corev1.NFSVolumeSource{
 			Server:   t.NFS.Server,
-			Path:     t.NFS.Path,
+			Path:     nfsPath,
 			ReadOnly: true,
 		}
 	}
