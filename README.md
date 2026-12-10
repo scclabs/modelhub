@@ -23,7 +23,7 @@
 
 ```bash
 helm install modelhub oci://ghcr.io/scclabs/charts/modelhub \
-  --version 0.2.1 --namespace modelhub-system --create-namespace
+  --namespace modelhub-system --create-namespace
 ```
 
 验证安装：

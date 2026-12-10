@@ -21,7 +21,7 @@ spec:
       # two steps.
       initContainers:
         - name: download
-          image: ghcr.io/scclabs/modelhub:0.2.1
+          image: ghcr.io/scclabs/modelhub:latest
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -44,7 +44,7 @@ spec:
               mountPath: /store
       containers:
         - name: publish
-          image: ghcr.io/scclabs/modelhub:0.2.1
+          image: ghcr.io/scclabs/modelhub:latest
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
