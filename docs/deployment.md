@@ -10,10 +10,10 @@
 
 ```bash
 helm install modelhub oci://ghcr.io/scclabs/charts/modelhub \
-  --version 0.2.1 --namespace modelhub-system --create-namespace
+  --namespace modelhub-system --create-namespace
 ```
 
-Chart 安装两个 CRD、管理器 Deployment（默认 2 副本 + `--leader-elect`）、Service、Mutating/Validating Webhook 配置、Webhook 证书、`ValidatingAdmissionPolicy`、RBAC（manager / model-viewer / admin）与可选 PDB。默认由内置 cert-controller 生成、轮转自签证书并注入 `caBundle`；设置 `webhook.certManager.enabled=true` 改用 cert-manager。
+Chart 安装五个 CRD、管理器 Deployment（默认 2 副本 + `--leader-elect`）、Service、Mutating/Validating Webhook 配置、Webhook 证书、`ValidatingAdmissionPolicy`、RBAC（manager / model-viewer / admin）与可选 PDB。默认由内置 cert-controller 生成、轮转自签证书并注入 `caBundle`；设置 `webhook.certManager.enabled=true` 改用 cert-manager。
 
 验证安装：
 
