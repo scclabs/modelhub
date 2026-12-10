@@ -652,8 +652,15 @@ func (r *ClusterModelPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return nil
 	})
 	byPoolRef := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-		if d, ok := obj.(*modelhubv1alpha1.ClusterModel); ok && d.Spec.PoolRef != "" {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: d.Spec.PoolRef}}}
+		switch d := obj.(type) {
+		case *modelhubv1alpha1.ClusterModel:
+			if d.Spec.PoolRef != "" {
+				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: d.Spec.PoolRef}}}
+			}
+		case *modelhubv1alpha1.Model:
+			if d.Spec.PoolRef != "" {
+				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: d.Spec.PoolRef}}}
+			}
 		}
 		return nil
 	})
@@ -668,6 +675,7 @@ func (r *ClusterModelPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.PersistentVolume{}, byPoolLabel, builder.WithPredicates(managedPVChanged())).
 		Watches(&corev1.PersistentVolumeClaim{}, byPoolLabel, builder.WithPredicates(managedPVCChanged())).
 		Watches(&modelhubv1alpha1.ClusterModel{}, byPoolRef, builder.WithPredicates(deleteOnlyPredicate())).
+		Watches(&modelhubv1alpha1.Model{}, byPoolRef, builder.WithPredicates(deleteOnlyPredicate())).
 		WithOptions(ctrlpkg.Options{MaxConcurrentReconciles: concurrency}).
 		Named("clustermodelpool").
 		Complete(r)

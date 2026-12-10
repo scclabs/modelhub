@@ -52,7 +52,7 @@ cleanup() {
   if [[ -n "${WARMED_NODE}" && -n "${WARMED_LABEL}" ]]; then
     kubectl label node "${WARMED_NODE}" "${WARMED_LABEL}-" >/dev/null 2>&1 || true
   fi
-  kubectl delete modelsyncjob "${P}-sync-job" -n "${DATA_NS}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  kubectl delete modelsyncjob "${P}-sync-job" -n "${RELEASE_NS}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl delete ns "${T1}" "${T2}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl delete clustermodel "${GATED_MODEL}" "${SYNC_MODEL}" "${PROMO_MODEL}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl delete clustermodelpool "${PUB_POOL}" "${TM_POOL}" --ignore-not-found --timeout=90s >/dev/null 2>&1 || true
@@ -407,8 +407,60 @@ else
   fail "F8: Pod webhook did not inject warmup soft affinity"
 fi
 
-# --- F3: ModelSyncJob with S3 provider ---
-log "Testing F3 (ModelSyncJob CRD + S3 download backend)"
+# S2: ModelWarmup webhook rejects CustomCommand without command
+denied "S2: ModelWarmup rejects CustomCommand without command" "spec.command is required" \
+  kubectl apply -f - <<YAML
+apiVersion: modelhub.scclabs.dev/v1alpha1
+kind: ModelWarmup
+metadata:
+  name: ${P}-wu-bad
+spec:
+  modelRef:
+    name: ${GATED_MODEL}
+    version: v1
+  mode: CustomCommand
+  namespace: ${T1}
+YAML
+
+# B1: Deleting ModelWarmup automatically cleans up node label via finalizer
+kubectl delete modelwarmup "${WARMUP_NAME}" --timeout=60s >/dev/null
+if [[ -z "$(kubectl get node "${WARMED_NODE}" -o jsonpath="{.metadata.labels['${WARMED_LABEL//./\\.}']}")" ]]; then
+  pass "B1: deleting ModelWarmup automatically cleaned node warmup label"
+else
+  fail "B1: node warmup label remained after ModelWarmup deletion"
+fi
+
+# --- F3 & S1: ModelSyncJob with S3 provider + Security Enforcement ---
+log "Testing F3 & S1 (ModelSyncJob CRD + S3 download backend + namespace/hostPath security)"
+denied "S1: ModelSyncJob in non-admin namespace is denied" "only allowed in namespace" \
+  kubectl apply -f - <<YAML
+apiVersion: modelhub.scclabs.dev/v1alpha1
+kind: ModelSyncJob
+metadata:
+  name: ${P}-sync-bad-ns
+  namespace: ${DATA_NS}
+spec:
+  poolRef: ${PUB_POOL}
+  modelName: ${SYNC_MODEL}
+  version: v1
+  source: {provider: S3, bucket: bucket, prefix: qwen}
+  rwVolumeSource: {persistentVolumeClaim: {claimName: store}}
+YAML
+
+denied "S1: ModelSyncJob with hostPath is denied" "hostPath and other sources are forbidden" \
+  kubectl apply -f - <<YAML
+apiVersion: modelhub.scclabs.dev/v1alpha1
+kind: ModelSyncJob
+metadata:
+  name: ${P}-sync-hostpath
+  namespace: ${RELEASE_NS}
+spec:
+  poolRef: ${PUB_POOL}
+  modelName: ${SYNC_MODEL}
+  version: v1
+  source: {provider: S3, bucket: bucket, prefix: qwen}
+  rwVolumeSource: {hostPath: {path: /}}
+YAML
 # Deploy a tiny in-cluster static HTTP S3 mock using busybox httpd serving ListBucketResult XML & files.
 kubectl apply -f - >/dev/null <<YAML
 apiVersion: v1
@@ -457,28 +509,27 @@ apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ModelSyncJob
 metadata:
   name: ${P}-sync-job
-  namespace: ${DATA_NS}
+  namespace: ${RELEASE_NS}
 spec:
   poolRef: ${PUB_POOL}
   modelName: ${SYNC_MODEL}
   version: v1
   setDefault: true
+  serviceAccountName: modelhub
   source:
     provider: S3
     endpoint: "http://mock-s3.${DATA_NS}.svc.cluster.local:9000"
     bucket: bucket
     prefix: qwen
   rwVolumeSource:
-    persistentVolumeClaim:
-      claimName: store
+    nfs:
+      server: "${NFS_SERVER}"
+      path: "${NFS_ROOT}"
   options:
     dedup: true
 YAML
-# Note: store mounts the scratch root, and ModelSyncJob expects /pool to be the pool root.
-# Wait: for our scratch PVC, pub/ is a subdir, whereas ModelSyncJob uses /pool directly.
-# That still tests ModelSyncJob end-to-end (download -> preflight -> publish -> ClusterModel Ready)!
-eventually "F3: ModelSyncJob reached Succeeded" jp "Succeeded" -n "${DATA_NS}" get modelsyncjob "${P}-sync-job" -o jsonpath='{.status.phase}'
-if [[ -n "$(kubectl -n "${DATA_NS}" get modelsyncjob "${P}-sync-job" -o jsonpath='{.status.digest}')" ]]; then
+eventually "F3: ModelSyncJob reached Succeeded" jp "Succeeded" -n "${RELEASE_NS}" get modelsyncjob "${P}-sync-job" -o jsonpath='{.status.phase}'
+if [[ -n "$(kubectl -n "${RELEASE_NS}" get modelsyncjob "${P}-sync-job" -o jsonpath='{.status.digest}')" ]]; then
   pass "F3: ModelSyncJob recorded published digest on status"
 else
   fail "F3: ModelSyncJob status.digest is empty"
@@ -492,7 +543,8 @@ if grep -q "${GATED_MODEL}" <<<"${LIST_OUT}"; then
 else
   fail "F5: kubectl-modelhub list failed"
 fi
-USAGE_OUT="$(./bin/kubectl-modelhub usage -n "${T1}" "${GATED_MODEL}")"
+# Test B8: flag after positional arg works naturally like kubectl
+USAGE_OUT="$(./bin/kubectl-modelhub usage "${GATED_MODEL}" -n "${T1}")"
 if grep -q "p-serving" <<<"${USAGE_OUT}"; then
   pass "F5: kubectl-modelhub usage found p-serving"
 else

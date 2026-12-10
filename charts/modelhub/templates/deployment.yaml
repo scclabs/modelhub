@@ -55,6 +55,7 @@ spec:
             - --mutating-webhook-configuration={{ include "modelhub.mutatingName" . }}
             - --validating-webhook-configuration={{ include "modelhub.validatingName" . }}
             - --publish-image={{ include "modelhub.image" . }}
+            - --sync-namespace={{ .Values.syncNamespace | default .Release.Namespace }}
             - --zap-log-level={{ .Values.logLevel }}
           env:
             - name: POD_NAMESPACE

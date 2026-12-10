@@ -41,13 +41,13 @@ func pool(src modelhubv1alpha1.PoolVolumeSource, opts ...string) *modelhubv1alph
 
 func TestCSIProjection(t *testing.T) {
 	secret := &corev1.SecretReference{Name: "ro", Namespace: "modelhub-system"}
-	p := ForPool(pool(modelhubv1alpha1.PoolVolumeSource{CSI: &modelhubv1alpha1.CSIPoolSource{
+	tmpl := ForPoolTemplate(pool(modelhubv1alpha1.PoolVolumeSource{CSI: &modelhubv1alpha1.CSIPoolSource{
 		Driver:               "csi.juicefs.com",
 		VolumeAttributes:     map[string]string{"subdir": "/public/published"},
 		NodePublishSecretRef: secret,
-	}}, "vers=3", "rw", "vers=3"), "ws-alpha")
+	}}, "vers=3", "rw", "vers=3"))
 
-	pv := p.PersistentVolume()
+	pv := tmpl.PersistentVolume("ws-alpha")
 	if pv.Name != "pv-modelhub-public-main-ws-alpha" {
 		t.Fatalf("pv name %q", pv.Name)
 	}
@@ -75,7 +75,7 @@ func TestCSIProjection(t *testing.T) {
 		t.Fatalf("claimRef %+v", ref)
 	}
 
-	pvc := p.PersistentVolumeClaim()
+	pvc := tmpl.PersistentVolumeClaim("ws-alpha")
 	if pvc.Spec.VolumeName != pv.Name || pvc.Spec.StorageClassName == nil ||
 		*pvc.Spec.StorageClassName != modelhubv1alpha1.DefaultStorageClassName {
 		t.Fatalf("pvc spec %+v", pvc.Spec)
@@ -92,8 +92,9 @@ func TestCSIProjectionUniquePerNamespace(t *testing.T) {
 	src := modelhubv1alpha1.PoolVolumeSource{CSI: &modelhubv1alpha1.CSIPoolSource{
 		Driver: "nfs.csi.k8s.io", VolumeHandleTemplate: "srv#share#{pool}#{namespace}",
 	}}
-	a := ForPool(pool(src), "a").PersistentVolume().Spec.CSI.VolumeHandle
-	b := ForPool(pool(src), "b").PersistentVolume().Spec.CSI.VolumeHandle
+	tmpl := ForPoolTemplate(pool(src))
+	a := tmpl.PersistentVolume("a").Spec.CSI.VolumeHandle
+	b := tmpl.PersistentVolume("b").Spec.CSI.VolumeHandle
 	if a == b || a != "srv#share#public-main#a" {
 		t.Fatalf("handles %q %q", a, b)
 	}
@@ -102,11 +103,23 @@ func TestCSIProjectionUniquePerNamespace(t *testing.T) {
 func TestNFSProjection(t *testing.T) {
 	p := pool(modelhubv1alpha1.PoolVolumeSource{NFS: &modelhubv1alpha1.NFSPoolSource{Server: "10.0.0.1", Path: "/pub"}})
 	p.Spec.DisableROMountOption = true
-	pv := ForPool(p, "ns").PersistentVolume()
+	pv := ForPoolTemplate(p).PersistentVolume("ns")
 	if pv.Spec.NFS == nil || !pv.Spec.NFS.ReadOnly || pv.Spec.NFS.Path != "/pub" {
 		t.Fatalf("nfs %+v", pv.Spec.NFS)
 	}
 	if len(pv.Spec.MountOptions) != 0 {
 		t.Fatalf("ro must not be added when disabled: %v", pv.Spec.MountOptions)
+	}
+}
+
+func TestTenantManagedIsolation(t *testing.T) {
+	p := pool(modelhubv1alpha1.PoolVolumeSource{CSI: &modelhubv1alpha1.CSIPoolSource{
+		Driver:           "nfs.csi.k8s.io",
+		VolumeAttributes: map[string]string{"share": "/tenants/{namespace}/published"},
+	}})
+	p.Spec.Purpose = modelhubv1alpha1.PoolPurposeTenantManaged
+	tmpl := ForPoolTemplate(p)
+	if got := tmpl.PersistentVolume("ns-a").Spec.CSI.VolumeAttributes["share"]; got != "/tenants/ns-a/published" {
+		t.Fatalf("unexpected rendered share: %q", got)
 	}
 }

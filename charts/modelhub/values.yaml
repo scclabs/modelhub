@@ -53,9 +53,11 @@ rbac:
     # Binds the model viewer ClusterRole to system:authenticated so every
     # user can list public models.
     bindAuthenticated: false
-    # Labels the viewer ClusterRole with workspace.scclabs.dev/aggregate-to-member=view
-    # so workspace member roles pick it up through aggregation.
-    aggregateToWorkspaceMember: true
+    # Optional extra labels on the model-viewer ClusterRole (e.g. for custom RBAC aggregation).
+    additionalLabels: {}
+
+# Namespace allowed to run ModelSyncJobs. Defaults to the release namespace.
+syncNamespace: ""
 
 metrics:
   # Serves controller-runtime and modelhub_* metrics over HTTPS on :8443 with authn/authz.

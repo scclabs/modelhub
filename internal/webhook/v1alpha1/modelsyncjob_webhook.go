@@ -31,9 +31,9 @@ import (
 )
 
 // SetupModelSyncJobWebhookWithManager registers the ModelSyncJob validator.
-func SetupModelSyncJobWebhookWithManager(mgr ctrl.Manager) error {
+func SetupModelSyncJobWebhookWithManager(mgr ctrl.Manager, syncNamespace string) error {
 	return ctrl.NewWebhookManagedBy(mgr, &modelhubv1alpha1.ModelSyncJob{}).
-		WithValidator(&ModelSyncJobValidator{Client: mgr.GetClient()}).
+		WithValidator(&ModelSyncJobValidator{Client: mgr.GetClient(), SyncNamespace: syncNamespace}).
 		Complete()
 }
 
@@ -41,7 +41,8 @@ func SetupModelSyncJobWebhookWithManager(mgr ctrl.Manager) error {
 
 // ModelSyncJobValidator validates ModelSyncJob specs.
 type ModelSyncJobValidator struct {
-	Client client.Reader
+	Client        client.Reader
+	SyncNamespace string
 }
 
 // ValidateCreate implements admission.Validator.
@@ -69,6 +70,25 @@ func (v *ModelSyncJobValidator) ValidateDelete(_ context.Context, _ *modelhubv1a
 }
 
 func (v *ModelSyncJobValidator) validate(ctx context.Context, obj *modelhubv1alpha1.ModelSyncJob) error {
+	// S1: Restrict ModelSyncJob to the configured admin namespace.
+	if v.SyncNamespace != "" && obj.Namespace != v.SyncNamespace {
+		return fmt.Errorf("ModelSyncJob is only allowed in namespace %q", v.SyncNamespace)
+	}
+	// S1: Only allow safe shared-storage volume sources (forbid hostPath, emptyDir, secret, etc.).
+	vol := obj.Spec.RWVolumeSource
+	allowedCount := 0
+	if vol.PersistentVolumeClaim != nil {
+		allowedCount++
+	}
+	if vol.NFS != nil {
+		allowedCount++
+	}
+	if vol.CSI != nil {
+		allowedCount++
+	}
+	if allowedCount != 1 || vol.HostPath != nil || vol.EmptyDir != nil || vol.Secret != nil || vol.ConfigMap != nil {
+		return fmt.Errorf("spec.rwVolumeSource must set exactly one of persistentVolumeClaim, nfs, or csi (hostPath and other sources are forbidden)")
+	}
 	pool := &modelhubv1alpha1.ClusterModelPool{}
 	if err := v.Client.Get(ctx, types.NamespacedName{Name: obj.Spec.PoolRef}, pool); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -78,6 +98,16 @@ func (v *ModelSyncJobValidator) validate(ctx context.Context, obj *modelhubv1alp
 	}
 	if !pool.DeletionTimestamp.IsZero() {
 		return fmt.Errorf("spec.poolRef: ClusterModelPool %q is being deleted", obj.Spec.PoolRef)
+	}
+	// B2: If target ClusterModel already exists, poolRef must match.
+	cm := &modelhubv1alpha1.ClusterModel{}
+	if err := v.Client.Get(ctx, types.NamespacedName{Name: obj.Spec.ModelName}, cm); err == nil {
+		if cm.Spec.PoolRef != obj.Spec.PoolRef {
+			return fmt.Errorf("spec.poolRef %q does not match existing ClusterModel %q poolRef %q",
+				obj.Spec.PoolRef, cm.Name, cm.Spec.PoolRef)
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return err
 	}
 	switch obj.Spec.Source.Provider {
 	case modelhubv1alpha1.SyncProviderS3:

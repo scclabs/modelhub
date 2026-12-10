@@ -32,9 +32,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 	"github.com/scclabs/modelhub/internal/naming"
@@ -45,23 +50,30 @@ type ModelWarmupReconciler struct {
 	client.Client
 	Scheme       *runtime.Scheme
 	DefaultImage string
+	WarmupIndex  *WarmupIndex
 }
 
 // +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelwarmups,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelwarmups/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch;update
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelwarmups/finalizers,verbs=update
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile converges per-node warmup Jobs and node labels for one ModelWarmup.
 func (r *ModelWarmupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
 	wu := &modelhubv1alpha1.ModelWarmup{}
 	if err := r.Get(ctx, req.NamespacedName, wu); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !wu.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.reconcileDelete(ctx, wu)
+	}
+	if !controllerutil.ContainsFinalizer(wu, modelhubv1alpha1.FinalizerWarmupCleanup) {
+		patch := client.MergeFrom(wu.DeepCopy())
+		controllerutil.AddFinalizer(wu, modelhubv1alpha1.FinalizerWarmupCleanup)
+		if err := r.Patch(ctx, wu, patch); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	cm := &modelhubv1alpha1.ClusterModel{}
@@ -116,46 +128,15 @@ func (r *ModelWarmupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	var warmed, failed int32
 	for _, node := range targetNodes {
-		if node.Labels[labelKey] == modelhubv1alpha1.LabelManagedValue {
-			warmed++
-			continue
-		}
-		jobName := warmupJobName(wu.Name, node.Name)
-		job := &batchv1.Job{}
-		err := r.Get(ctx, types.NamespacedName{Namespace: wu.Spec.Namespace, Name: jobName}, job)
-		if apierrors.IsNotFound(err) {
-			job = r.buildWarmupJob(wu, cm, node.Name, jobName)
-			if err := controllerutil.SetControllerReference(wu, job, r.Scheme); err != nil {
-				return ctrl.Result{}, err
-			}
-			if err := r.Create(ctx, job); err != nil {
-				return ctrl.Result{}, err
-			}
-			log.Info("Created ModelWarmup Job", "warmup", wu.Name, "node", node.Name, "job", job.Name)
-			continue
-		}
+		w, f, err := r.reconcileNodeWarmup(ctx, wu, cm, node, labelKey)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		for i := range job.Status.Conditions {
-			c := &job.Status.Conditions[i]
-			if c.Status != corev1.ConditionTrue {
-				continue
-			}
-			switch c.Type {
-			case batchv1.JobComplete:
-				patch := client.MergeFrom(node.DeepCopy())
-				if node.Labels == nil {
-					node.Labels = map[string]string{}
-				}
-				node.Labels[labelKey] = modelhubv1alpha1.LabelManagedValue
-				if err := r.Patch(ctx, node, patch); err != nil {
-					return ctrl.Result{}, err
-				}
-				warmed++
-			case batchv1.JobFailed:
-				failed++
-			}
+		if w {
+			warmed++
+		}
+		if f {
+			failed++
 		}
 	}
 
@@ -178,7 +159,88 @@ func (r *ModelWarmupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		cond.Reason = "Failed"
 		cond.Message = fmt.Sprintf("warmup failed on %d/%d node(s)", failed, desired)
 	}
+	if warmed > 0 {
+		r.WarmupIndex.Set(cm.Name, wu.Spec.ModelRef.Version, labelKey)
+	} else {
+		r.WarmupIndex.Delete(cm.Name, wu.Spec.ModelRef.Version)
+	}
 	return ctrl.Result{}, r.setStatus(ctx, wu, phase, desired, warmed, labelKey, cond)
+}
+
+func (r *ModelWarmupReconciler) reconcileNodeWarmup(
+	ctx context.Context,
+	wu *modelhubv1alpha1.ModelWarmup,
+	cm *modelhubv1alpha1.ClusterModel,
+	node *corev1.Node,
+	labelKey string,
+) (warmed, failed bool, err error) {
+	if node.Labels[labelKey] == modelhubv1alpha1.LabelManagedValue {
+		return true, false, nil
+	}
+	jobName := warmupJobName(wu.Name, node.Name)
+	job := &batchv1.Job{}
+	err = r.Get(ctx, types.NamespacedName{Namespace: wu.Spec.Namespace, Name: jobName}, job)
+	if apierrors.IsNotFound(err) {
+		job = r.buildWarmupJob(wu, cm, node.Name, jobName)
+		if err := controllerutil.SetControllerReference(wu, job, r.Scheme); err != nil {
+			return false, false, err
+		}
+		if err := r.Create(ctx, job); err != nil {
+			return false, false, err
+		}
+		logf.FromContext(ctx).Info("Created ModelWarmup Job", "warmup", wu.Name, "node", node.Name, "job", job.Name)
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	for i := range job.Status.Conditions {
+		c := &job.Status.Conditions[i]
+		if c.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch c.Type {
+		case batchv1.JobComplete:
+			patch := client.MergeFrom(node.DeepCopy())
+			if node.Labels == nil {
+				node.Labels = map[string]string{}
+			}
+			node.Labels[labelKey] = modelhubv1alpha1.LabelManagedValue
+			if err := r.Patch(ctx, node, patch); err != nil {
+				return false, false, err
+			}
+			return true, false, nil
+		case batchv1.JobFailed:
+			return false, true, nil
+		}
+	}
+	return false, false, nil
+}
+
+func (r *ModelWarmupReconciler) reconcileDelete(ctx context.Context, wu *modelhubv1alpha1.ModelWarmup) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(wu, modelhubv1alpha1.FinalizerWarmupCleanup) {
+		return ctrl.Result{}, nil
+	}
+	labelKey := wu.Status.NodeLabelKey
+	if labelKey == "" {
+		labelKey = naming.WarmupNodeLabelKey(wu.Spec.ModelRef.Name, wu.Spec.ModelRef.Version)
+	}
+	nodes := &corev1.NodeList{}
+	if err := r.List(ctx, nodes, client.MatchingLabels{labelKey: modelhubv1alpha1.LabelManagedValue}); err != nil {
+		return ctrl.Result{}, err
+	}
+	for i := range nodes.Items {
+		n := &nodes.Items[i]
+		patch := client.MergeFrom(n.DeepCopy())
+		delete(n.Labels, labelKey)
+		if err := r.Patch(ctx, n, patch); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	r.WarmupIndex.Delete(wu.Spec.ModelRef.Name, wu.Spec.ModelRef.Version)
+	patch := client.MergeFrom(wu.DeepCopy())
+	controllerutil.RemoveFinalizer(wu, modelhubv1alpha1.FinalizerWarmupCleanup)
+	return ctrl.Result{}, r.Patch(ctx, wu, patch)
 }
 
 func isNodeReady(n *corev1.Node) bool {
@@ -209,6 +271,11 @@ func (r *ModelWarmupReconciler) buildWarmupJob(wu *modelhubv1alpha1.ModelWarmup,
 	}
 	backoff := int32(1)
 	claimName := naming.ClaimName(cm.Spec.PoolRef)
+	automount := false
+	nonRoot := true
+	userID := int64(65532)
+	allowPriv := false
+	roFS := true
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jobName,
@@ -223,8 +290,15 @@ func (r *ModelWarmupReconciler) buildWarmupJob(wu *modelhubv1alpha1.ModelWarmup,
 			TTLSecondsAfterFinished: wu.Spec.TTLSecondsAfterFinished,
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
-					NodeName:      nodeName,
-					RestartPolicy: corev1.RestartPolicyNever,
+					NodeName:                     nodeName,
+					RestartPolicy:                corev1.RestartPolicyNever,
+					AutomountServiceAccountToken: &automount,
+					SecurityContext: &corev1.PodSecurityContext{
+						RunAsNonRoot:   &nonRoot,
+						RunAsUser:      &userID,
+						RunAsGroup:     &userID,
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+					},
 					Volumes: []corev1.Volume{{
 						Name: "model-pool",
 						VolumeSource: corev1.VolumeSource{
@@ -238,6 +312,11 @@ func (r *ModelWarmupReconciler) buildWarmupJob(wu *modelhubv1alpha1.ModelWarmup,
 						Name:    "warmup",
 						Image:   img,
 						Command: cmd,
+						SecurityContext: &corev1.SecurityContext{
+							AllowPrivilegeEscalation: &allowPriv,
+							ReadOnlyRootFilesystem:   &roFS,
+							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+						},
 						VolumeMounts: []corev1.VolumeMount{{
 							Name:      "model-pool",
 							MountPath: "/model",
@@ -272,9 +351,41 @@ func (r *ModelWarmupReconciler) setStatus(
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ModelWarmupReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	byMatchingNode := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		node, ok := obj.(*corev1.Node)
+		if !ok || !isNodeReady(node) || node.Spec.Unschedulable {
+			return nil
+		}
+		list := &modelhubv1alpha1.ModelWarmupList{}
+		if err := mgr.GetClient().List(ctx, list); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range list.Items {
+			wu := &list.Items[i]
+			if len(wu.Spec.NodeSelector) == 0 || labels.SelectorFromSet(wu.Spec.NodeSelector).Matches(labels.Set(node.Labels)) {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: wu.Name}})
+			}
+		}
+		return reqs
+	})
+	nodeReadyOrLabelsChanged := predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return true },
+		DeleteFunc: func(event.DeleteEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldN, ok1 := e.ObjectOld.(*corev1.Node)
+			newN, ok2 := e.ObjectNew.(*corev1.Node)
+			if !ok1 || !ok2 {
+				return false
+			}
+			return isNodeReady(oldN) != isNodeReady(newN) || oldN.Spec.Unschedulable != newN.Spec.Unschedulable
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&modelhubv1alpha1.ModelWarmup{}).
 		Owns(&batchv1.Job{}).
+		Watches(&corev1.Node{}, byMatchingNode, builder.WithPredicates(nodeReadyOrLabelsChanged)).
 		Named("modelwarmup").
 		Complete(r)
 }

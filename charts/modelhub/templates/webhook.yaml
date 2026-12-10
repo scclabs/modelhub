@@ -162,3 +162,18 @@ webhooks:
     failurePolicy: Fail
     sideEffects: None
     timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+  - name: vmodelwarmup-v1alpha1.modelhub.scclabs.dev
+    admissionReviewVersions: [v1]
+    clientConfig:
+      service:
+        name: {{ include "modelhub.webhookService" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-modelhub-scclabs-dev-v1alpha1-modelwarmup
+    rules:
+      - operations: [CREATE, UPDATE]
+        apiGroups: [modelhub.scclabs.dev]
+        apiVersions: [v1alpha1]
+        resources: [modelwarmups]
+    failurePolicy: Fail
+    sideEffects: None
+    timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}

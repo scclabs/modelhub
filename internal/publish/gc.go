@@ -34,6 +34,7 @@ import (
 // GCOptions controls storage garbage collection on a pool root.
 type GCOptions struct {
 	Root              string
+	Namespace         string // optional: check namespaced Models in this namespace too
 	DryRun            bool
 	StagingTTL        time.Duration
 	BlobGracePeriod   time.Duration
@@ -131,7 +132,7 @@ func gcUnregistered(ctx context.Context, opts GCOptions, res *GCResult) error {
 	if opts.Client == nil {
 		return errors.New("kubernetes client is required for --prune-unregistered")
 	}
-	registered, err := registeredVersions(ctx, opts.Client)
+	registered, err := registeredVersions(ctx, opts.Client, opts.Namespace)
 	if err != nil {
 		return err
 	}
@@ -208,12 +209,25 @@ func gcOrphanBlobs(opts GCOptions, now time.Time, res *GCResult) error {
 	return nil
 }
 
-func registeredVersions(ctx context.Context, c client.Reader) (map[string]bool, error) {
+func registeredVersions(ctx context.Context, c client.Reader, namespace string) (map[string]bool, error) {
+	out := make(map[string]bool)
+	if namespace != "" {
+		mlist := &modelhubv1alpha1.ModelList{}
+		if err := c.List(ctx, mlist, client.InNamespace(namespace)); err != nil {
+			return nil, fmt.Errorf("list Models in %s: %w", namespace, err)
+		}
+		for i := range mlist.Items {
+			m := &mlist.Items[i]
+			for j := range m.Spec.Versions {
+				out[m.Name+"/"+m.Spec.Versions[j].Version] = true
+			}
+		}
+		return out, nil
+	}
 	list := &modelhubv1alpha1.ClusterModelList{}
 	if err := c.List(ctx, list); err != nil {
 		return nil, fmt.Errorf("list ClusterModels: %w", err)
 	}
-	out := make(map[string]bool)
 	for i := range list.Items {
 		m := &list.Items[i]
 		for j := range m.Spec.Versions {

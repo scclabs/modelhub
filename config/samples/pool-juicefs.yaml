@@ -8,7 +8,7 @@ spec:
   capacity: 200Ti
   namespaceSelector:
     matchLabels:
-      workspace.scclabs.dev/enabled: "true"
+      modelhub.scclabs.dev/enabled: "true"
   source:
     csi:
       driver: csi.juicefs.com

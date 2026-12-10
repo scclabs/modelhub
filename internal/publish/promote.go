@@ -253,7 +253,9 @@ func copyDir(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		_, cerr := io.Copy(out, in)
+		bufPtr := hashBufPool.Get().(*[]byte)
+		_, cerr := io.CopyBuffer(out, in, *bufPtr)
+		hashBufPool.Put(bufPtr)
 		if err := out.Close(); err != nil && cerr == nil {
 			cerr = err
 		}

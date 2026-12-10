@@ -21,7 +21,6 @@ rules:
   - get
   - list
   - patch
-  - update
   - watch
 - apiGroups:
   - ""
@@ -71,6 +70,7 @@ rules:
   - modelhub.scclabs.dev
   resources:
   - clustermodelpools/finalizers
+  - modelwarmups/finalizers
   verbs:
   - update
 - apiGroups:

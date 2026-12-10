@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -37,13 +38,19 @@ import (
 	modelhubv1alpha1 "github.com/scclabs/modelhub/api/v1alpha1"
 )
 
-const defaultPublishImage = "ghcr.io/scclabs/modelhub:latest"
+const (
+	defaultPublishImage         = "ghcr.io/scclabs/modelhub:latest"
+	defaultMaxConcurrentPerPool = 2
+	syncRequeueDelay            = 15 * time.Second
+)
 
 // ModelSyncJobReconciler orchestrates declarative download + publish Jobs for ModelSyncJob CRs.
 type ModelSyncJobReconciler struct {
 	client.Client
-	Scheme       *runtime.Scheme
-	DefaultImage string
+	Scheme               *runtime.Scheme
+	DefaultImage         string
+	SyncNamespace        string // when set, only ModelSyncJobs in this namespace are reconciled
+	MaxConcurrentPerPool int
 }
 
 // +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelsyncjobs,verbs=get;list;watch;update;patch
@@ -66,6 +73,15 @@ func (r *ModelSyncJobReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if syncJob.Status.Phase == modelhubv1alpha1.SyncPhaseSucceeded || syncJob.Status.Phase == modelhubv1alpha1.SyncPhaseFailed {
 		return ctrl.Result{}, nil
 	}
+	// S1: Restrict ModelSyncJob execution to the configured admin namespace when set.
+	if r.SyncNamespace != "" && syncJob.Namespace != r.SyncNamespace {
+		return ctrl.Result{}, r.setStatus(ctx, syncJob, modelhubv1alpha1.SyncPhaseFailed, "", "", metav1.Condition{
+			Type:    modelhubv1alpha1.SyncConditionReady,
+			Status:  metav1.ConditionFalse,
+			Reason:  "ForbiddenNamespace",
+			Message: fmt.Sprintf("ModelSyncJob is only permitted in namespace %q", r.SyncNamespace),
+		})
+	}
 
 	// Ensure target ClusterModelPool exists.
 	pool := &modelhubv1alpha1.ClusterModelPool{}
@@ -81,43 +97,20 @@ func (r *ModelSyncJobReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 
-	// Ensure target ClusterModel exists (create in Preparing state if absent).
-	cm := &modelhubv1alpha1.ClusterModel{}
-	err := r.Get(ctx, types.NamespacedName{Name: syncJob.Spec.ModelName}, cm)
-	if apierrors.IsNotFound(err) {
-		displayName := syncJob.Spec.DisplayName
-		if displayName == "" {
-			displayName = syncJob.Spec.ModelName
-		}
-		cat := syncJob.Spec.Category
-		if cat == "" {
-			cat = modelhubv1alpha1.CategoryLLM
-		}
-		artType := syncJob.Spec.ArtifactType
-		if artType == "" {
-			artType = modelhubv1alpha1.ArtifactTypeFullWeight
-		}
-		cm = &modelhubv1alpha1.ClusterModel{
-			ObjectMeta: metav1.ObjectMeta{Name: syncJob.Spec.ModelName},
-			Spec: modelhubv1alpha1.ClusterModelSpec{
-				DisplayName:  displayName,
-				Category:     cat,
-				PoolRef:      syncJob.Spec.PoolRef,
-				ArtifactType: artType,
-				Versions: []modelhubv1alpha1.ModelVersion{{
-					Version: syncJob.Spec.Version,
-					State:   modelhubv1alpha1.VersionStatePreparing,
-				}},
-			},
-		}
-		if err := r.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
-			return ctrl.Result{}, err
-		}
-	} else if err != nil {
+	cm, alreadyReady, mismatch, err := r.ensureTargetClusterModel(ctx, syncJob)
+	if err != nil {
 		return ctrl.Result{}, err
-	} else if existing, ok := cm.FindVersion(syncJob.Spec.Version); ok && existing.State == modelhubv1alpha1.VersionStateReady && syncJob.Status.JobName == "" {
-		// Already published before we created a Job.
-		return ctrl.Result{}, r.setStatus(ctx, syncJob, modelhubv1alpha1.SyncPhaseSucceeded, "", existing.Digest, metav1.Condition{
+	}
+	if mismatch != "" {
+		return ctrl.Result{}, r.setStatus(ctx, syncJob, modelhubv1alpha1.SyncPhaseFailed, "", "", metav1.Condition{
+			Type:    modelhubv1alpha1.SyncConditionReady,
+			Status:  metav1.ConditionFalse,
+			Reason:  "PoolMismatch",
+			Message: mismatch,
+		})
+	}
+	if alreadyReady != nil {
+		return ctrl.Result{}, r.setStatus(ctx, syncJob, modelhubv1alpha1.SyncPhaseSucceeded, "", alreadyReady.Digest, metav1.Condition{
 			Type:    modelhubv1alpha1.SyncConditionReady,
 			Status:  metav1.ConditionTrue,
 			Reason:  "AlreadyPublished",
@@ -133,6 +126,24 @@ func (r *ModelSyncJobReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	job := &batchv1.Job{}
 	err = r.Get(ctx, types.NamespacedName{Namespace: syncJob.Namespace, Name: jobName}, job)
 	if apierrors.IsNotFound(err) {
+		// B2: Enforce per-pool concurrent sync job limit.
+		maxConc := r.MaxConcurrentPerPool
+		if maxConc <= 0 {
+			maxConc = defaultMaxConcurrentPerPool
+		}
+		if running, err := r.runningSyncsForPool(ctx, syncJob.Namespace, syncJob.Spec.PoolRef, syncJob.Name); err != nil {
+			return ctrl.Result{}, err
+		} else if running >= maxConc {
+			if err := r.setStatus(ctx, syncJob, modelhubv1alpha1.SyncPhasePending, "", "", metav1.Condition{
+				Type:    modelhubv1alpha1.SyncConditionReady,
+				Status:  metav1.ConditionFalse,
+				Reason:  "Queued",
+				Message: fmt.Sprintf("waiting for per-pool sync concurrency slot (%d/%d active)", running, maxConc),
+			}); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: syncRequeueDelay}, nil
+		}
 		job = r.buildJob(syncJob, jobName)
 		if err := controllerutil.SetControllerReference(syncJob, job, r.Scheme); err != nil {
 			return ctrl.Result{}, err
@@ -272,6 +283,21 @@ func (r *ModelSyncJobReconciler) buildJob(sj *modelhubv1alpha1.ModelSyncJob, job
 
 	volMount := corev1.VolumeMount{Name: "pool", MountPath: "/pool"}
 	backoff := int32(2)
+	nonRoot := true
+	userID := int64(65532)
+	allowPriv := false
+	roFS := true
+	podSec := &corev1.PodSecurityContext{
+		RunAsNonRoot:   &nonRoot,
+		RunAsUser:      &userID,
+		RunAsGroup:     &userID,
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	containerSec := &corev1.SecurityContext{
+		AllowPrivilegeEscalation: &allowPriv,
+		ReadOnlyRootFilesystem:   &roFS,
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jobName,
@@ -288,29 +314,96 @@ func (r *ModelSyncJobReconciler) buildJob(sj *modelhubv1alpha1.ModelSyncJob, job
 				Spec: corev1.PodSpec{
 					RestartPolicy:      corev1.RestartPolicyOnFailure,
 					ServiceAccountName: sj.Spec.ServiceAccountName,
+					SecurityContext:    podSec,
 					Volumes: []corev1.Volume{{
 						Name:         "pool",
 						VolumeSource: sj.Spec.RWVolumeSource,
 					}},
 					InitContainers: []corev1.Container{{
-						Name:         "download",
-						Image:        img,
-						Command:      []string{publishBinary},
-						Args:         dlArgs,
-						EnvFrom:      envFrom,
-						VolumeMounts: []corev1.VolumeMount{volMount},
+						Name:            "download",
+						Image:           img,
+						Command:         []string{publishBinary},
+						Args:            dlArgs,
+						EnvFrom:         envFrom,
+						SecurityContext: containerSec,
+						VolumeMounts:    []corev1.VolumeMount{volMount},
 					}},
 					Containers: []corev1.Container{{
-						Name:         "publish",
-						Image:        img,
-						Command:      []string{publishBinary},
-						Args:         pubArgs,
-						VolumeMounts: []corev1.VolumeMount{volMount},
+						Name:            "publish",
+						Image:           img,
+						Command:         []string{publishBinary},
+						Args:            pubArgs,
+						SecurityContext: containerSec,
+						VolumeMounts:    []corev1.VolumeMount{volMount},
 					}},
 				},
 			},
 		},
 	}
+}
+
+func (r *ModelSyncJobReconciler) ensureTargetClusterModel(
+	ctx context.Context,
+	syncJob *modelhubv1alpha1.ModelSyncJob,
+) (*modelhubv1alpha1.ClusterModel, *modelhubv1alpha1.ModelVersion, string, error) {
+	cm := &modelhubv1alpha1.ClusterModel{}
+	err := r.Get(ctx, types.NamespacedName{Name: syncJob.Spec.ModelName}, cm)
+	if apierrors.IsNotFound(err) {
+		displayName := syncJob.Spec.DisplayName
+		if displayName == "" {
+			displayName = syncJob.Spec.ModelName
+		}
+		cat := syncJob.Spec.Category
+		if cat == "" {
+			cat = modelhubv1alpha1.CategoryLLM
+		}
+		artType := syncJob.Spec.ArtifactType
+		if artType == "" {
+			artType = modelhubv1alpha1.ArtifactTypeFullWeight
+		}
+		cm = &modelhubv1alpha1.ClusterModel{
+			ObjectMeta: metav1.ObjectMeta{Name: syncJob.Spec.ModelName},
+			Spec: modelhubv1alpha1.ClusterModelSpec{
+				DisplayName:  displayName,
+				Category:     cat,
+				PoolRef:      syncJob.Spec.PoolRef,
+				ArtifactType: artType,
+				Versions: []modelhubv1alpha1.ModelVersion{{
+					Version: syncJob.Spec.Version,
+					State:   modelhubv1alpha1.VersionStatePreparing,
+				}},
+			},
+		}
+		if err := r.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
+			return nil, nil, "", err
+		}
+		return cm, nil, "", nil
+	}
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if cm.Spec.PoolRef != syncJob.Spec.PoolRef {
+		return cm, nil, fmt.Sprintf("ClusterModel %s belongs to pool %q, not %q", cm.Name, cm.Spec.PoolRef, syncJob.Spec.PoolRef), nil
+	}
+	if existing, ok := cm.FindVersion(syncJob.Spec.Version); ok && existing.State == modelhubv1alpha1.VersionStateReady && syncJob.Status.JobName == "" {
+		return cm, &existing, "", nil
+	}
+	return cm, nil, "", nil
+}
+
+func (r *ModelSyncJobReconciler) runningSyncsForPool(ctx context.Context, namespace, pool, selfName string) (int, error) {
+	list := &modelhubv1alpha1.ModelSyncJobList{}
+	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		return 0, err
+	}
+	n := 0
+	for i := range list.Items {
+		item := &list.Items[i]
+		if item.Name != selfName && item.Spec.PoolRef == pool && item.Status.Phase == modelhubv1alpha1.SyncPhaseRunning {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (r *ModelSyncJobReconciler) setStatus(
